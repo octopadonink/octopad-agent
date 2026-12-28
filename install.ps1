@@ -6,6 +6,7 @@
 # Then: %USERPROFILE%\.octopad-agent\run (start) | run --show-key (back up the key) | run --update
 # Generated from install.sh's texts; this file stays plain ASCII (the texts are base64 UTF-8) whatever encoding it is fetched with.
 $ErrorActionPreference = 'Stop'
+try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 } catch { }
 try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch { }
 $Dir = Join-Path $HOME '.octopad-agent'
 $Site = if ($env:OCTOPAD_SITE) { $env:OCTOPAD_SITE } else { 'https://octopad.trade' }
@@ -20,7 +21,8 @@ for ($i = 1; $i -le 3; $i++) { Write-Host "  $i) $($m[$i])" }; Write-Host ''
 $t = $L.((Pick 3 '1 / 2 / 3' '1 -'))
 
 if (-not (Get-Command node -ErrorAction SilentlyContinue)) { Write-Host $t.T_NONODE; return }
-if ([int](node -p 'process.versions.node.split(".")[0]') -lt 18) { Write-Host $t.T_OLDNODE; return }
+# no quotes passed to node: Windows PowerShell 5.1 strips double quotes from a native command's arguments
+if ([int]((node --version).Trim().TrimStart('v').Split('.')[0]) -lt 18) { Write-Host $t.T_OLDNODE; return }
 if (-not (Get-Command claude -ErrorAction SilentlyContinue)) { Write-Host $t.T_NOCLAUDE }
 
 New-Item -ItemType Directory -Force -Path $Dir | Out-Null
