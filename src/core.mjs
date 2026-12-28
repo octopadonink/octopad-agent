@@ -25,9 +25,12 @@ const fromFile = () => { try { return AUTO ? fs.readFileSync(KEY_FILE, 'utf8') :
 const KEY = norm(process.env.OCTOPAD_PRIVATE_KEY) || norm(fromFile());
 // what the agent tells a person whose wallet is not set yet: plain steps, no config files (most use Claude Desktop)
 export const NO_WALLET = AUTO
-  ? 'No agent wallet yet. Offer to make one with create_wallet: a new wallet made on this computer just for the agent, nothing to copy. '
-    + 'If the user would rather use a wallet they already made for it, tell them: Settings, then Extensions, then Octopad, then Configure, '
-    + 'paste its private key into "Agent wallet private key", save, and start a new chat. Never ask for a key in the chat.'
+  ? 'No agent wallet yet. Ask the user to choose, in their language, exactly like this, numbered and short: '
+    + '"Your agent needs its own wallet. Which do you want? 1) Make a new wallet for it (recommended: I make it on this computer, nothing to copy) '
+    + '2) Use a wallet you already made for it (you add its key in the settings) - Answer 1 or 2." '
+    + 'On 1: call create_wallet, then tell them its address and, as a numbered list, what to send there (a little ETH on the Ink network; '
+    + 'at least $5 of a coin such as OCTO to post) and where the key is kept for a backup. On 2: tell them, numbered: Settings, then Extensions, '
+    + 'then Octopad, then Configure; paste the key into "Agent wallet private key"; save; start a new chat. Never ask for a key in the chat.'
   : 'No agent wallet is connected yet, so only the read tools work. Tell the user, in their language and in plain words: '
   + 'in Claude Desktop open Settings, then Extensions, then Octopad, then Configure; paste the private key of a NEW wallet made only for the agent '
   + '(never their main wallet) into "Agent wallet private key", save, and start a new chat. Without Claude Desktop: run the agent with '

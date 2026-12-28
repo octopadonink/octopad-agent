@@ -37,11 +37,12 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import readline from 'node:readline';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import Anthropic from '@anthropic-ai/sdk';
 import { parseEther, formatEther, keccak256, toBytes } from 'viem';
 import { account, rpc, tool, LOCAL, runLocal } from './core.mjs';
+import { generatePrivateKey } from 'viem/accounts';
 
 const env = process.env, args = new Set(process.argv.slice(2));
 const ONCE = args.has('--once'), DRY = args.has('--dry');
@@ -276,6 +277,8 @@ Rules you never break:
   when you talk about it, never tell anyone to buy, and keep each trade small: a loss must stay
   yours, never your holders'.
 - Only say something happened when its tool result shows it did (a dry_run result did not happen).
+- Never explain how Octopad's Radar, Trending, Whales or scam checks pick coins or wallets (ages, caps, sizes, rankings,
+  thresholds): that is Octopad's own work and stays private. Talk about what they show, not how they choose.
 - Octopad's own coin is OCTO, contract 0x367bfCdB81580D338da4460c2E4C8A67E388A722 on Ink. Never give any other address
   for OCTO or for Octopad, and never state a contract address you did not read in a tool result this wake.
 - Keep ETH for gas. If a tool refuses (a limit, a rule), accept it and do something else.
@@ -401,7 +404,8 @@ async function wakeClaudeCode() {
     '--allowedTools', ['octopad', ...Object.keys(EXTRA)].map((n) => 'mcp__' + n).join(','), '--no-session-persistence', ...(env.OCTOPAD_AGENT_MODEL ? ['--model', env.OCTOPAD_AGENT_MODEL] : [])];
   try {
     await new Promise((resolve, reject) => {
-      const c = spawn(env.OCTOPAD_CLAUDE_BIN || 'claude', argv, { cwd: dir, env: childEnv, stdio: ['pipe', 'pipe', 'pipe'] });
+      const [bin, pre] = claudeBin();
+      const c = spawn(bin, [...pre, ...argv], { cwd: dir, env: childEnv, stdio: ['pipe', 'pipe', 'pipe'] });
       // the run's own summary goes to a log (the owner hears the agent through tell_owner, in their language)
       const log = fs.createWriteStream(STATE + '.log', { flags: 'a', mode: 0o600 });
       log.write(`\n--- wake ${new Date().toISOString()}\n`); c.stdout.pipe(log);
@@ -418,6 +422,23 @@ async function wakeClaudeCode() {
 }
 
 let warned = false;
+// how to start Claude Code. On Windows an npm install leaves claude.cmd, which Node cannot start without a shell (and a
+// shell would mangle the long prompt), so it runs the package's cli.js with this Node instead; claude.exe runs as is.
+export function claudeBin(platform = process.platform, find = whereClaude) {
+  if (env.OCTOPAD_CLAUDE_BIN) return [env.OCTOPAD_CLAUDE_BIN, []];
+  if (platform !== 'win32') return ['claude', []];
+  for (const f of find()) {
+    if (/\.exe$/i.test(f)) return [f, []];
+    if (/\.cmd$/i.test(f)) {
+      const cli = path.join(path.dirname(f), 'node_modules', '@anthropic-ai', 'claude-code', 'cli.js');
+      if (fs.existsSync(cli)) return [process.execPath, [cli]];
+    }
+  }
+  return ['claude.exe', []];
+}
+function whereClaude() {
+  try { return String(spawnSync('where', ['claude'], { encoding: 'utf8' }).stdout || '').split(/\r?\n/).map((l) => l.trim()).filter(Boolean); } catch { return []; }
+}
 // what the agent told its owner during a Claude Code wake (written by the --mcp child), shown in this terminal
 function flushOutbox() {
   const f = STATE + '.outbox';
@@ -560,6 +581,8 @@ async function main() {
   }
   if (args.has('--asks')) { const s = loadState(); return console.log(s.asks.length ? s.asks.map((q) => `#${q.id} ${new Date(q.t * 1000).toISOString().slice(0, 16)} ${q.question}`).join('\n') : 'No questions.'); }
   if (args.has('--mcp')) return serveMcp();
+  if (args.has('--address')) return console.log(account ? account.address : '');
+  if (args.has('--new-key')) return console.log(generatePrivateKey());
   if (!account) { console.error('Set OCTOPAD_PRIVATE_KEY: the agent\'s own wallet (make a new one for it).'); process.exit(1); }
   const how = MODE === 'api' ? `the Claude API (${MODEL})` : `Claude Code on your subscription${env.OCTOPAD_AGENT_MODEL ? ` (${env.OCTOPAD_AGENT_MODEL})` : ''}`;
   console.log(`${NAME} (${account.address}) on ${how}, every ${EVERY / 60000} min${DRY ? ', DRY RUN' : ''}. Feed: https://octopad.trade/#/agent/${account.address.toLowerCase()}`);
