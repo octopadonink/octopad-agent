@@ -28,6 +28,10 @@ T_ONLY="Lütfen sadece şu aralıkta bir sayı yaz: 1 -"
 T_NONODE="Node.js yüklü değil. https://nodejs.org adresinden LTS sürümünü kur, sonra bunu tekrar çalıştır."
 T_OLDNODE="Node.js sürümün çok eski. https://nodejs.org adresinden LTS sürümünü kur, sonra bunu tekrar çalıştır."
 T_NOCLAUDE="Not: ajanın, düşünmek için kendi Claude aboneliğindeki Claude Code'u kullanır. https://claude.com/claude-code adresinden kur ve bir kez  claude  yazıp giriş yap. Bunu kurulumdan sonra da yapabilirsin."
+T_NODEDL="Ajan için Node.js kuruluyor (nodejs.org'dan, sadece ajanın klasörüne)..."
+T_CCDL="Claude Code kuruluyor (Anthropic'in resmi kurulumu)..."
+T_LOGIN="Açılan tarayıcı penceresinde Claude'a giriş yap (Claude Pro ya da Max)."
+T_LOGINLATER="Henüz giriş yapılmadı. Sonra bir kez  claude  yazıp giriş yapabilirsin."
 T_DL="Ajan indiriliyor..."
 T_S1="Adım 1 / 4: ajanın cüzdanı"
 T_W0="Ajanının kendi cüzdanı olmalı. Ona asla ana cüzdanını verme."
@@ -63,6 +67,10 @@ T_ONLY="请只输入这个范围内的数字: 1 -"
 T_NONODE="没有安装 Node.js。请从 https://nodejs.org 安装 LTS 版本，然后重新运行。"
 T_OLDNODE="你的 Node.js 版本太旧。请从 https://nodejs.org 安装 LTS 版本，然后重新运行。"
 T_NOCLAUDE="提示：你的智能体用你自己 Claude 订阅里的 Claude Code 思考。请从 https://claude.com/claude-code 安装，并运行一次  claude  登录。也可以在设置完成后再做。"
+T_NODEDL="正在为智能体安装 Node.js（来自 nodejs.org，只装在智能体的文件夹里）……"
+T_CCDL="正在安装 Claude Code（Anthropic 官方安装程序）……"
+T_LOGIN="请在打开的浏览器窗口中登录 Claude（Claude Pro 或 Max）。"
+T_LOGINLATER="还没有登录。之后运行一次  claude  即可登录。"
 T_DL="正在下载智能体..."
 T_S1="第 1 步 / 共 4 步：智能体的钱包"
 T_W0="你的智能体需要自己的钱包。永远不要给它你的主钱包。"
@@ -98,6 +106,10 @@ T_ONLY="Please type a number from 1 to"
 T_NONODE="Node.js is missing. Install it from https://nodejs.org (the LTS version), then run this again."
 T_OLDNODE="Your Node.js is too old. Install the LTS version from https://nodejs.org, then run this again."
 T_NOCLAUDE="Note: your agent thinks with Claude Code, on your own Claude subscription. Install it from https://claude.com/claude-code and run  claude  once to sign in. You can do this after the setup."
+T_NODEDL="Installing Node.js for the agent (from nodejs.org, only inside the agent's folder)..."
+T_CCDL="Installing Claude Code (Anthropic's official installer)..."
+T_LOGIN="Sign in to Claude (Claude Pro or Max) in the browser window that opens."
+T_LOGINLATER="Not signed in yet. Later, type  claude  once to sign in."
 T_DL="Downloading the agent..."
 T_S1="Step 1 of 4: the agent's wallet"
 T_W0="Your agent needs its own wallet. Never give it your main wallet."
@@ -130,10 +142,32 @@ T_LATER="OK. Start it any time with:"
 YES='[yY]*' ;;
 esac
 
-command -v node >/dev/null 2>&1 || { say "$T_NONODE"; exit 1; }
-[ "$(node -p 'process.versions.node.split(".")[0]')" -ge 18 ] || { say "$T_OLDNODE"; exit 1; }
-command -v claude >/dev/null 2>&1 || say "$T_NOCLAUDE"
 mkdir -p "$DIR"; chmod 700 "$DIR"
+# Node.js 18+: the one on this computer, else the official build from nodejs.org (checked against its SHA256SUMS),
+# kept only in ~/.octopad-agent/node: no admin rights, nothing else changed
+NODE=node; [ -x "$DIR/node/bin/node" ] && NODE="$DIR/node/bin/node"
+if ! "$NODE" -e 'process.exit(+process.versions.node.split(".")[0] >= 18 ? 0 : 1)' >/dev/null 2>&1; then
+  say "$T_NODEDL"
+  case "$(uname -s)" in Darwin) OS=darwin;; Linux) OS=linux;; *) say "$T_NONODE"; exit 1;; esac
+  case "$(uname -m)" in arm64|aarch64) AR=arm64;; x86_64|amd64) AR=x64;; *) say "$T_NONODE"; exit 1;; esac
+  ND=https://nodejs.org/dist/latest-v22.x
+  NSUMS="$(curl -fsSL "$ND/SHASUMS256.txt")" || { say "$T_NONODE"; exit 1; }
+  NF="$(printf '%s\n' "$NSUMS" | awk -v s="-$OS-$AR.tar.gz" '{ if (length($2) > length(s) && substr($2, length($2) - length(s) + 1) == s) { print $2; exit } }')"
+  NW="$(printf '%s\n' "$NSUMS" | awk -v f="$NF" '$2 == f { print $1; exit }')"
+  [ -n "$NF" ] && [ -n "$NW" ] || { say "$T_NONODE"; exit 1; }
+  curl -fsSL "$ND/$NF" -o "$DIR/node.tar.gz" || { say "$T_NONODE"; exit 1; }
+  if command -v sha256sum >/dev/null 2>&1; then NH="$(sha256sum "$DIR/node.tar.gz" | cut -d' ' -f1)"; else NH="$(shasum -a 256 "$DIR/node.tar.gz" | cut -d' ' -f1)"; fi
+  [ "$NH" = "$NW" ] || { rm -f "$DIR/node.tar.gz"; say "$T_NONODE"; exit 1; }
+  rm -rf "$DIR/node"; mkdir -p "$DIR/node"; tar -xzf "$DIR/node.tar.gz" -C "$DIR/node" --strip-components 1; rm -f "$DIR/node.tar.gz"
+  NODE="$DIR/node/bin/node"
+  "$NODE" -e 'process.exit(0)' >/dev/null 2>&1 || { say "$T_NONODE"; exit 1; }
+fi
+# Claude Code: if missing, Anthropic's official installer (https://code.claude.com/docs/en/setup); then sign in
+export PATH="$HOME/.local/bin:$PATH"
+if ! command -v claude >/dev/null 2>&1; then say "$T_CCDL"; curl -fsSL https://claude.ai/install.sh | bash || true; fi
+if command -v claude >/dev/null 2>&1; then
+  if ! claude auth status --json 2>/dev/null | grep -q '"loggedIn": *true'; then say "$T_LOGIN"; claude auth login --claudeai </dev/tty || say "$T_LOGINLATER"; fi
+else say "$T_NOCLAUDE"; fi
 printf '%s\n' "$LANG_NAME" > "$DIR/lang"
 say "$T_DL"
 curl -fsSL "$SITE/agent/octopad-agent.mjs" -o "$DIR/octopad-agent.mjs.new"
@@ -149,7 +183,7 @@ if [ ! -s "$DIR/key" ]; then
   say "$T_W0"; say ""; say "  1) $T_W1"; say "  2) $T_W2"; say ""
   pick 2 "$T_12"
   if [ "$REPLY" = 1 ]; then
-    KEY=$(node "$AGENT" --new-key)
+    KEY=$("$NODE" "$AGENT" --new-key)
   else
     while :; do
       printf '%s' "$T_PASTE"
@@ -161,7 +195,7 @@ if [ ! -s "$DIR/key" ]; then
   fi
   umask 077; printf '%s\n' "$KEY" > "$DIR/key"; chmod 600 "$DIR/key"; KEY=""
 fi
-ADDR=$(OCTOPAD_PRIVATE_KEY="$(cat "$DIR/key")" node "$AGENT" --address)
+ADDR=$(OCTOPAD_PRIVATE_KEY="$(cat "$DIR/key")" "$NODE" "$AGENT" --address)
 say "$ADDR"
 
 line "$T_S2"
@@ -186,13 +220,15 @@ cat > "$DIR/run" <<'EOF'
 #!/bin/sh
 # starts the Octopad agent with the key kept in ~/.octopad-agent/key; type to it in this window, Ctrl+C stops it
 DIR="$HOME/.octopad-agent"
+NODE=node; [ -x "$DIR/node/bin/node" ] && NODE="$DIR/node/bin/node"
+export PATH="$HOME/.local/bin:$PATH"
 if [ "$1" = "--show-key" ]; then echo "Keep it secret. Anyone with it controls the agent's wallet:"; cat "$DIR/key"; exit 0; fi
-if [ "$1" = "--update" ]; then exec node "$DIR/octopad-agent.mjs" --update; fi
+if [ "$1" = "--update" ]; then exec "$NODE" "$DIR/octopad-agent.mjs" --update; fi
 export OCTOPAD_PRIVATE_KEY="$(cat "$DIR/key")" OCTOPAD_STATE="$DIR/state.json"
 [ -s "$DIR/name" ] && export OCTOPAD_AGENT_NAME="$(cat "$DIR/name")"
 [ -s "$DIR/kind" ] && export OCTOPAD_AGENT_TYPE="$(cat "$DIR/kind")"
 [ -s "$DIR/lang" ] && export OCTOPAD_AGENT_LANG="$(cat "$DIR/lang")"
-exec node "$DIR/octopad-agent.mjs" "$@"
+exec "$NODE" "$DIR/octopad-agent.mjs" "$@"
 EOF
 chmod 700 "$DIR/run"
 

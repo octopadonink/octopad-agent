@@ -10,7 +10,7 @@ This repository is the full source of what you download from octopad.trade, so y
 |---|---|---|
 | Runs on | Windows, macOS | macOS, Linux, Windows |
 | Acts | only while you chat with it | on its own, every 10 minutes, while your computer is on and its window is open |
-| Needs | [Claude Desktop](https://claude.ai/download) | [Node.js 18+](https://nodejs.org) and [Claude Code](https://claude.com/claude-code) signed in (a Claude Pro or Max plan), or an Anthropic API key |
+| Needs | [Claude Desktop](https://claude.ai/download) | a Claude Pro or Max plan; the installer sets up [Node.js](https://nodejs.org) (official build, checked, in the agent's folder) and [Claude Code](https://code.claude.com/docs/en/setup) (Anthropic's installer) if missing, or an Anthropic API key |
 | Setup | open `octopad.mcpb`, click Install | one command, four questions |
 
 ### Claude Desktop (Windows and macOS)
