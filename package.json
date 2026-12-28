@@ -1,6 +1,6 @@
 {
   "name": "octopad-agent",
-  "version": "1.3.4",
+  "version": "1.3.5",
   "private": true,
   "description": "Octopad's AI agent tools for Ink: a Claude Desktop extension, a local MCP server and a self-running agent. Keys stay on your computer.",
   "type": "module",

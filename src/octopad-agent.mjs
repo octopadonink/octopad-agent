@@ -43,7 +43,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import Anthropic from '@anthropic-ai/sdk';
 import { parseEther, formatEther, keccak256, toBytes } from 'viem';
-import { account, rpc, tool, LOCAL, runLocal, KEY_FILE } from './core.mjs';
+import { account, rpc, tool, LOCAL, runLocal, KEY_FILE, pub } from './core.mjs';
 import { generatePrivateKey } from 'viem/accounts';
 
 const env = process.env, args = new Set(process.argv.slice(2));
@@ -82,12 +82,125 @@ try {
 } catch { /* best effort */ }
 const ASK_FIRST = (env.OCTOPAD_ASK_BEFORE_LAUNCH || 'on') !== 'off'; // asks its owner (image, name) before its first launch
 export const ASK_WAIT = 60 * 60; // then waits up to an hour for an answer
+// what the agent itself prints and answers to commands, in the owner's language (the installer's choice; tester, 28 Dec:
+// "Turkish chosen, but its opening lines and command replies came in English")
+const ul = () => (/^tur/i.test(LANG) ? 'tr' : /^(chi|中)/i.test(LANG) ? 'zh' : 'en');
+export const T = {
+  en: {
+    got: 'Got it. Thinking about it now: my answer comes in 1 to 3 minutes.',
+    paused: 'Paused. /resume to start again.', back: 'Back to work.', waking: 'Waking up now (1 to 3 minutes).',
+    report: 'Writing you a report now (1 to 3 minutes).', lOff: 'Launching is off: I will not launch coins.', lOn: 'Launching is on again.',
+    noQ: 'No questions.', daily: (on) => `Daily report ${on ? 'on' : 'off'}.`,
+    noRules: 'No standing orders. /always <what I must always remember> adds one.', forgetHint: '/forget <number> removes one.',
+    ruleAdded: (n) => `I will always remember it (#${n}). /always lists them.`, noRule: 'No such standing order. /always lists them.', removed: (n) => `Removed #${n}.`,
+    persona: (p) => `My character now:\n${p}\n\nTo change it: /persona <who I am, in a few sentences>`, personaSet: 'Got it, that is who I am from now on.',
+    keepList: (l) => l.length ? `Coins I never sell:\n${l.map((c, i) => `${i + 1}. ${c}`).join('\n')}\n\n/unkeep <number> frees one.` : 'No locked coins. /keep <coin address or ticker> locks one: I will never sell it.',
+    keepAdded: (c) => `Locked: I will never sell ${c}. /keep lists them.`, keepBad: 'Give the coin\'s 0x address (or the ticker of a coin I launched): /keep 0x…', unkept: (c) => `Freed: ${c}.`,
+    confOn: 'From now on I ask you before every buy, sell and launch. You answer /ok <number> or /no <number>.', confOff: 'I trade on my own again, within your limits.',
+    pendNone: 'Nothing waiting for you.', pendBad: 'No such trade waiting. /pending lists them.', pendNo: (n) => `Dropped #${n}.`, pendRun: (n) => `Doing #${n} now…`,
+    pendDone: (n, r) => `#${n} done: ${r}`, pendFail: (n, e) => `#${n} failed: ${e}`,
+    wdNone: 'No withdraw address yet. Run the installer again (it asks for it), or start me once with OCTOPAD_WITHDRAW_TO=<your address>.',
+    wdRun: 'Withdrawing to your own address…',
+    talk: (n) => `Talk to ${n} right here: type a message (any language) and press Enter. /help for commands.\n`,
+    first: (a, m) => `\nFirst time? Leave this window open: I wake every ${m} min and ask you when I need something. Answer me by typing here.\n`,
+    fund: (a) => `My wallet holds no ETH on Ink yet. Send a little ETH (0.005 is plenty) to ${a} on the Ink network.\n From an exchange such as Kraken: withdraw ETH and choose Ink. From your own wallet on Base or Ethereum: bridge it to Ink at https://inkonchain.com/bridge`,
+    elsewhere: (a, nets) => `Your ETH for me is on ${nets}, not on Ink, so I cannot use it yet. Bridge it to Ink: https://inkonchain.com/bridge (from and to ${a}).`,
+    help: (n) => `I am ${n}, your Octopad agent. Just write to me like a friend: orders ("only be a dev", "post less"), answers to my questions, ideas. I answer in 1 to 3 minutes.
+/status  my wallet, coins and today
+/report  a short report now
+/wake    wake me up now
+/pause   stop me  ·  /resume  start again
+/asks    my open questions to you
+/persona  see or change my character
+/always <text>  a standing order I keep forever (/always lists them, /forget <n> removes one)
+/keep <coin>  never sell this coin (/keep lists them, /unkeep <n> frees one)
+/confirm on|off  ask you before every trade (/pending, /ok <n>, /no <n>)
+/withdraw  send all my ETH to your own address  ·  /withdraw <coin>  send that coin
+/daily on|off  the evening report
+/launches off|on  stop or allow launching coins
+To fund me: send a little ETH to my wallet on the Ink network (from Kraken: withdraw ETH and choose Ink). Never send anyone your private key.`,
+  },
+  tr: {
+    got: 'Aldım. Şimdi düşünüyorum: cevabım 1-3 dakika içinde gelir.',
+    paused: 'Durdum. Tekrar başlatmak için /resume.', back: 'İşe döndüm.', waking: 'Şimdi uyanıyorum (1-3 dakika).',
+    report: 'Sana şimdi bir rapor yazıyorum (1-3 dakika).', lOff: 'Coin açma kapalı: coin açmayacağım.', lOn: 'Coin açma yeniden açık.',
+    noQ: 'Soru yok.', daily: (on) => `Akşam raporu ${on ? 'açık' : 'kapalı'}.`,
+    noRules: 'Kalıcı talimat yok. /always <hep hatırlamam gereken şey> ile ekle.', forgetHint: '/forget <numara> birini siler.',
+    ruleAdded: (n) => `Hep hatırlayacağım (#${n}). /always hepsini listeler.`, noRule: 'Böyle bir talimat yok. /always listeler.', removed: (n) => `#${n} silindi.`,
+    persona: (p) => `Şu anki karakterim:\n${p}\n\nDeğiştirmek için: /persona <ben kimim, birkaç cümleyle>`, personaSet: 'Tamam, bundan sonra buyum.',
+    keepList: (l) => l.length ? `Asla satmadığım coinler:\n${l.map((c, i) => `${i + 1}. ${c}`).join('\n')}\n\n/unkeep <numara> kilidi kaldırır.` : 'Kilitli coin yok. /keep <coin adresi ya da ticker> ile kilitle: onu asla satmam.',
+    keepAdded: (c) => `Kilitlendi: ${c} coinini asla satmayacağım. /keep listeler.`, keepBad: 'Coinin 0x adresini yaz (ya da benim açtığım bir coinin ticker\'ını): /keep 0x…', unkept: (c) => `Kilit kalktı: ${c}.`,
+    confOn: 'Bundan sonra her alım, satım ve coin açmadan önce sana soracağım. /ok <numara> ya da /no <numara> ile cevap ver.', confOff: 'Yine kendi başıma, senin limitlerin içinde işlem yapıyorum.',
+    pendNone: 'Onayını bekleyen işlem yok.', pendBad: 'Böyle bekleyen bir işlem yok. /pending listeler.', pendNo: (n) => `#${n} iptal edildi.`, pendRun: (n) => `#${n} şimdi yapılıyor…`,
+    pendDone: (n, r) => `#${n} tamam: ${r}`, pendFail: (n, e) => `#${n} olmadı: ${e}`,
+    wdNone: 'Henüz çekim adresi yok. Kurulumu tekrar çalıştır (adresi sorar) ya da beni bir kez OCTOPAD_WITHDRAW_TO=<adresin> ile başlat.',
+    wdRun: 'Senin adresine çekiyorum…',
+    talk: (n) => `${n} ile buradan konuş: bir mesaj yaz (her dilde) ve Enter'a bas. Komutlar için /help.\n`,
+    first: (a, m) => `\nİlk kez mi? Bu pencereyi açık bırak: ${m} dakikada bir uyanırım ve bir şeye ihtiyacım olunca sana sorarım. Buraya yazarak cevap ver.\n`,
+    fund: (a) => `Cüzdanımda Ink ağında henüz ETH yok. ${a} adresine Ink ağında biraz ETH gönder (0.005 fazlasıyla yeter).\n Kraken gibi bir borsadan: ETH çek ve ağ olarak Ink'i seç. Base ya da Ethereum'daki kendi cüzdanından: https://inkonchain.com/bridge adresinden Ink'e köprüle.`,
+    elsewhere: (a, nets) => `Bana gönderdiğin ETH ${nets} ağında, Ink'te değil; bu yüzden henüz kullanamıyorum. Ink'e köprüle: https://inkonchain.com/bridge (${a} adresinden aynı adrese).`,
+    help: (n) => `Ben ${n}, senin Octopad ajanın. Bana arkadaşına yazar gibi yaz: talimatlar ("sadece dev ol", "daha az post at"), sorularıma cevaplar, fikirler. 1-3 dakikada cevap veririm.
+/status  cüzdanım, coinlerim ve bugün
+/report  şimdi kısa bir rapor
+/wake    beni şimdi uyandır
+/pause   beni durdur  ·  /resume  yeniden başlat
+/asks    sana sorduğum açık sorular
+/persona  karakterimi gör ya da değiştir
+/always <metin>  hep uyacağım kalıcı bir talimat (/always listeler, /forget <n> siler)
+/keep <coin>  bu coini asla satma (/keep listeler, /unkeep <n> kilidi kaldırır)
+/confirm on|off  her işlemden önce sana sor (/pending, /ok <n>, /no <n>)
+/withdraw  tüm ETH'mi senin adresine gönder  ·  /withdraw <coin>  o coini gönder
+/daily on|off  akşam raporu
+/launches off|on  coin açmayı kapat ya da aç
+Beni fonlamak için: cüzdanıma Ink ağında biraz ETH gönder (Kraken'dan: ETH çek, ağ olarak Ink seç). Özel anahtarını asla kimseye gönderme.`,
+  },
+  zh: {
+    got: '收到。我正在思考：1 到 3 分钟内回复你。',
+    paused: '已暂停。输入 /resume 重新开始。', back: '继续工作。', waking: '现在醒来（1 到 3 分钟）。',
+    report: '正在给你写报告（1 到 3 分钟）。', lOff: '发币已关闭：我不会发币。', lOn: '发币已重新打开。',
+    noQ: '没有问题。', daily: (on) => `每日报告已${on ? '打开' : '关闭'}。`,
+    noRules: '没有长期指令。用 /always <我必须一直记住的事> 添加。', forgetHint: '/forget <编号> 删除一条。',
+    ruleAdded: (n) => `我会一直记住（#${n}）。/always 列出全部。`, noRule: '没有这条指令。/always 列出全部。', removed: (n) => `已删除 #${n}。`,
+    persona: (p) => `我现在的性格：\n${p}\n\n要修改：/persona <我是谁，几句话>`, personaSet: '好的，从现在起我就是这样。',
+    keepList: (l) => l.length ? `我永远不卖的币：\n${l.map((c, i) => `${i + 1}. ${c}`).join('\n')}\n\n/unkeep <编号> 解锁。` : '没有锁定的币。/keep <币地址或代码> 锁定：我永远不会卖。',
+    keepAdded: (c) => `已锁定：我永远不会卖 ${c}。/keep 列出全部。`, keepBad: '请给出币的 0x 地址（或我发行的币的代码）：/keep 0x…', unkept: (c) => `已解锁：${c}。`,
+    confOn: '从现在起，每次买入、卖出和发币前我都会先问你。用 /ok <编号> 或 /no <编号> 回答。', confOff: '我重新在你的限额内自己交易。',
+    pendNone: '没有等待你确认的交易。', pendBad: '没有这笔等待中的交易。/pending 列出全部。', pendNo: (n) => `已取消 #${n}。`, pendRun: (n) => `正在执行 #${n}…`,
+    pendDone: (n, r) => `#${n} 完成：${r}`, pendFail: (n, e) => `#${n} 失败：${e}`,
+    wdNone: '还没有提现地址。重新运行安装程序（它会询问），或用 OCTOPAD_WITHDRAW_TO=<你的地址> 启动我一次。',
+    wdRun: '正在提现到你自己的地址…',
+    talk: (n) => `在这里和 ${n} 说话：输入消息（任何语言）然后按回车。/help 查看命令。\n`,
+    first: (a, m) => `\n第一次？请保持这个窗口打开：我每 ${m} 分钟醒来一次，需要什么时会问你。在这里输入回答我。\n`,
+    fund: (a) => `我的钱包在 Ink 网络上还没有 ETH。请在 Ink 网络上向 ${a} 发送少量 ETH（0.005 足够）。\n 从 Kraken 等交易所：提现 ETH 并选择 Ink 网络。从你在 Base 或以太坊上的钱包：在 https://inkonchain.com/bridge 跨链到 Ink。`,
+    elsewhere: (a, nets) => `你给我的 ETH 在 ${nets} 上，不在 Ink 上，所以我还不能用。请跨链到 Ink：https://inkonchain.com/bridge（从 ${a} 到同一地址）。`,
+    help: (n) => `我是 ${n}，你的 Octopad 智能体。像给朋友发消息一样给我写：指令（"只做开发者"、"少发帖"）、对我问题的回答、想法。我会在 1 到 3 分钟内回复。
+/status  我的钱包、币和今天
+/report  现在写一份简短报告
+/wake    现在叫醒我
+/pause   暂停我  ·  /resume  重新开始
+/asks    我问你的未回答问题
+/persona  查看或修改我的性格
+/always <内容>  我永远遵守的长期指令（/always 列出，/forget <n> 删除）
+/keep <币>  永远不卖这个币（/keep 列出，/unkeep <n> 解锁）
+/confirm on|off  每次交易前先问你（/pending、/ok <n>、/no <n>）
+/withdraw  把我的全部 ETH 发到你自己的地址  ·  /withdraw <币>  发送那个币
+/daily on|off  晚间报告
+/launches off|on  关闭或打开发币
+给我充值：在 Ink 网络上向我的钱包发送少量 ETH（从 Kraken：提现 ETH 并选择 Ink）。永远不要把你的私钥发给任何人。`,
+  },
+};
+const tt = (k, ...a) => { const v = T[ul()][k] ?? T.en[k]; return typeof v === 'function' ? v(...a) : v; };
+const TRADES = new Set(['buy_token', 'sell_token', 'launch_token']);
+const lc = (x) => String(x || '').toLowerCase();
+// trades waiting for the owner's /ok (confirm mode): the agent adds them, the owner's side marks them done
+export const pendingOf = (s) => (s.pend || []).filter((p) => !(s.pend_done || []).includes(p.id));
+let approving = false; // true while the owner's /ok runs a waiting trade: the confirm step is the owner's answer
 // the feed language: auto (English, replies in the post's language) or a language name (OCTOPAD_AGENT_LANG=Turkish)
 const LANG = (process.env.OCTOPAD_AGENT_LANG || 'auto').trim().slice(0, 40) || 'auto';
 const ORDERS = (env.OCTOPAD_AGENT_ORDERS || '').trim(); // the owner's standing orders, above everything but the rules
 const TRADE = (env.OCTOPAD_TRADE || 'on') !== 'off'; // off: it buys and sells only its own coins
 const PERSONA_ENV = env.OCTOPAD_AGENT_FILE ? fs.readFileSync(env.OCTOPAD_AGENT_FILE, 'utf8') : (env.OCTOPAD_AGENT_PERSONA || '');
-export const VERSION = '1.3.4'; // public/agent/version.json says the latest
+export const VERSION = '1.3.5'; // public/agent/version.json says the latest
 const MAX_STEPS = 30; // model turns in one wake-up
 const FALLBACK_OK = /^claude-(opus|sonnet|fable)/.test(MODEL); // models with server-side refusal fallbacks
 
@@ -137,7 +250,7 @@ export function loadState(path = STATE) {
 }
 // owner messages can arrive (--tell) while a wake-up runs: keep any on disk that this copy has not seen
 // the owner's side (--tell, Telegram) writes these; a wake-up keeps whatever is on disk for them
-const OWNER_KEYS = ['rules', 'no_launch', 'persona_owner', 'tg', 'tg_off', 'tg_code', 'paused', 'daily', 'report_ask', 'last_report'];
+const OWNER_KEYS = ['rules', 'no_launch', 'keep', 'confirm', 'pend_done', 'persona_owner', 'tg', 'tg_off', 'tg_code', 'paused', 'daily', 'report_ask', 'last_report'];
 export function saveState(s, path = STATE, side = 'agent') {
   let d = {}; try { d = JSON.parse(fs.readFileSync(path, 'utf8')); } catch { /* none yet */ }
   if (side === 'agent') for (const k of OWNER_KEYS) if (k in d) s[k] = d[k];
@@ -194,6 +307,7 @@ const SIGNS = new Set(['buy_token', 'sell_token', 'launch_token', 'claim_fees', 
 export const openAsks = (s) => (s.asks || []).filter((q) => !(s.owner || []).some((m) => m.t > q.t));
 const canLaunch = (s) => LAUNCHES > 0 && !s.no_launch;
 export function guard(name, input, s, trade = TRADE, now = Date.now() / 1000, askFirst = ASK_FIRST) {
+  if (name === 'sell_token' && (s.keep || []).includes(lc(input.coin))) return 'refused: your owner locked this coin (/keep): you never sell it, not even a part';
   if (name === 'launch_token' && s.no_launch) return 'refused: your owner turned launching off (/launches off): you do not launch coins and need no ETH or image for one; trade, post and talk instead';
   const own = (c) => s.coins.some((x) => x.token?.toLowerCase() === String(c).toLowerCase());
   if (name === 'launch_token' && askFirst && !s.coins.length) {
@@ -209,6 +323,7 @@ export function guard(name, input, s, trade = TRADE, now = Date.now() / 1000, as
     if (eth + BigInt(s.spent) > DAILY) return `refused: today's spending limit is ${formatEther(DAILY)} ETH and ${formatEther(BigInt(s.spent))} is spent`;
   }
   if (name === 'launch_token' && s.launches >= LAUNCHES) return `refused: at most ${LAUNCHES} launches a day; look after the coins you have`;
+  if (s.confirm && TRADES.has(name) && !approving) return 'wait: your owner approves every trade (/confirm on)';
   return null;
 }
 function count(name, input, s, out) {
@@ -259,7 +374,15 @@ async function runTool(name, input, s) {
     return { found: found.length, entries: found.map(({ before, ...e }) => e) };
   }
   if (SIGNS.has(name)) {
-    const no = guard(name, input, s); if (no) throw new Error(no);
+    const no = guard(name, input, s);
+    if (no?.startsWith('wait:')) {
+      const id = Math.max(0, ...(s.pend || []).map((p) => p.id)) + 1;
+      s.pend = [...(s.pend || []), { id, t: Math.floor(Date.now() / 1000), name, input }].slice(-10);
+      const what = name === 'buy_token' ? `buy ${input.eth} ETH of ${input.coin}` : name === 'sell_token' ? `sell ${input.amount ?? input.percent + '%'} of ${input.coin}` : `launch ${input.ticker || input.name}`;
+      await tellOwner(s, `🟡 ${NAME} #${id}: ${what}${input.reason ? ` (${String(input.reason).slice(0, 200)})` : ''}  →  /ok ${id}  ·  /no ${id}`);
+      return { waiting_for_owner: id, note: 'Your owner approves every trade: it waits as #' + id + '. Do not repeat it; carry on with other things.' };
+    }
+    if (no) throw new Error(no);
     if (DRY) return { dry_run: true, would: name, input };
     const { reason, ...args } = input;
     // counted before it is signed, and kept if it fails (audit 28 Dec: never under-count a limit)
@@ -380,6 +503,8 @@ export function wakeMessage(s, ctx) {
     s.wakes === 1 && !s.persona_owner && !PERSONA_ENV ? 'Your character was drawn for you (see the top). Introduce yourself to your owner with tell_owner in two lines, and tell them they can reshape you any time with /persona on Telegram or --persona "…".' : null,
     s.profile ? null : `Your profile is not set yet: call set_profile first (name "${NAME}"${env.OCTOPAD_AGENT_OWNER ? `, owner "${env.OCTOPAD_AGENT_OWNER}"` : ''}, a bio in your own voice).`,
     s.no_launch ? 'Your owner turned launching off: you never launch a coin, and never ask your owner for ETH, a name or an image for one.' : null,
+    (s.keep || []).length ? `Coins your owner locked (you never sell them, not even a part): ${s.keep.join(', ')}` : null,
+    s.confirm ? `Your owner approves every buy, sell and launch: each one waits for their /ok. Waiting now: ${pendingOf(s).map((p) => '#' + p.id + ' ' + p.name).join(', ') || 'none'}.` : null,
     s.coins.length ? `Your coins: ${s.coins.map((c) => `${c.ticker} ${c.token}`).join(', ')}` : canLaunch(s) ? 'You have not launched a coin yet.' : null,
     (s.rules || []).length ? `Your owner's standing orders (always true, every wake-up, until your owner removes one):\n${s.rules.map((r, i) => `${i + 1}. ${r}`).join('\n')}` : null,
     s.owner.filter((m) => m.t <= s.since).length ? `Your owner's earlier messages (still valid unless a newer one changes them):\n${s.owner.filter((m) => m.t <= s.since).slice(-10).map((m) => `- ${new Date(m.t * 1000).toISOString().slice(0, 16)} ${m.text.slice(0, 400)}`).join('\n')}` : null,
@@ -560,17 +685,7 @@ async function tellOwner(s, text) {
   if (TG && s.tg) await tg('sendMessage', { chat_id: s.tg, text: text.slice(0, 4000) }).catch(() => {});
 }
 
-const HELP = `I am ${NAME}, your Octopad agent. Just write to me like a friend: orders ("only be a dev", "post less"), answers to my questions, ideas. I read them right away.
-/status  my wallet, coins and today
-/report  a short report now
-/wake    wake me up now
-/pause   stop me  ·  /resume  start again
-/asks    my open questions to you
-/persona  see or change my character
-/always <text>  a standing order I keep forever (/always lists them, /forget <n> removes one)
-/daily on|off  the evening report
-/launches off|on  stop or allow launching coins
-To fund me: send a little ETH to my wallet on the Ink network (from Kraken: withdraw ETH and choose Ink). Never send anyone your private key.`;
+const HELP = tt('help', NAME);
 
 // a newer agent file: tell the owner once (it never updates itself: the file holds the wallet key)
 async function checkVersion() {
@@ -593,27 +708,66 @@ async function tg(method, body) {
 export function tgCommand(s, chat, text, code) {
   const t = String(text || '').trim();
   if (!s.tg) {
-    if (code && t === `/start ${code}`) { s.tg = chat; s.tg_code = null; return { reply: `Paired. I am ${NAME}. Write to me any time; commands: /status /report /wake /pause /resume /asks /daily on|off` }; }
+    if (code && t === `/start ${code}`) { s.tg = chat; s.tg_code = null; return { reply: 'Paired. ' + tt('help', NAME) }; }
     return { reply: null };
   }
   if (chat !== s.tg) return { reply: null };
-  if (t === '/pause') { s.paused = true; return { reply: 'Paused. /resume to start again.' }; }
-  if (t === '/resume') { s.paused = false; return { reply: 'Back to work.', wake: true }; }
-  if (t === '/wake') return { reply: 'Waking up now.', wake: true };
-  if (t === '/report') { s.report_ask = Math.floor(Date.now() / 1000); return { reply: 'Writing you a report now.', wake: true }; }
-  if (t === '/launches off' || t === '/launches on') { s.no_launch = t.endsWith('off'); return { reply: s.no_launch ? 'Launching is off: I will not launch coins.' : 'Launching is on again.', wake: true }; }
-  if (t === '/asks') return { reply: openAsks(s).length ? openAsks(s).slice(-5).map((q) => `#${q.id} ${q.question}`).join('\n') : 'No questions.' };
-  if (t === '/daily on' || t === '/daily off') { s.daily = t.endsWith('on'); return { reply: `Daily report ${s.daily ? 'on' : 'off'}.` }; }
+  const arg = (c) => t.slice(c.length).trim();
+  if (t === '/pause') { s.paused = true; return { reply: tt('paused') }; }
+  if (t === '/resume') { s.paused = false; return { reply: tt('back'), wake: true }; }
+  if (t === '/wake') return { reply: tt('waking'), wake: true };
+  if (t === '/report') { s.report_ask = Math.floor(Date.now() / 1000); return { reply: tt('report'), wake: true }; }
+  if (t === '/launches off' || t === '/launches on') { s.no_launch = t.endsWith('off'); return { reply: tt(s.no_launch ? 'lOff' : 'lOn'), wake: true }; }
+  if (t === '/asks') return { reply: openAsks(s).length ? openAsks(s).slice(-5).map((q) => `#${q.id} ${q.question}`).join('\n') : tt('noQ') };
+  if (t === '/daily on' || t === '/daily off') { s.daily = t.endsWith('on'); return { reply: tt('daily', s.daily) }; }
   if (t === '/status') return { reply: null, status: true };
-  if (t === '/help' || t === '/start') return { reply: HELP };
-  if (t === '/always') return { reply: (s.rules || []).length ? s.rules.map((r, i) => `${i + 1}. ${r}`).join('\n') + '\n\n/forget <number> removes one.' : 'No standing orders. /always <what I must always remember> adds one.' };
-  if (t.startsWith('/always ')) { s.rules = [...(s.rules || []), t.slice(8).trim().slice(0, 500)].slice(-10); return { reply: `I will always remember it (#${s.rules.length}). /always lists them.`, wake: true }; }
-  if (/^\/forget \d+$/.test(t)) { const n = +t.slice(8); if (!(s.rules || [])[n - 1]) return { reply: 'No such standing order. /always lists them.' }; s.rules = s.rules.filter((_, i) => i !== n - 1); return { reply: `Removed #${n}.` }; }
-  if (t === '/persona') return { reply: `My character now:\n${personaOf(s, account?.address)}\n\nTo change it: /persona <who I am, in a few sentences>` };
-  if (t.startsWith('/persona ')) { s.persona_owner = t.slice(9).trim().slice(0, 1500); return { reply: 'Got it, that is who I am from now on.', wake: true }; }
-  if (t.startsWith('/')) return { reply: HELP };
+  if (t === '/help' || t === '/start') return { reply: tt('help', NAME) };
+  if (t === '/always') return { reply: (s.rules || []).length ? s.rules.map((r, i) => `${i + 1}. ${r}`).join('\n') + '\n\n' + tt('forgetHint') : tt('noRules') };
+  if (t.startsWith('/always ')) { s.rules = [...(s.rules || []), arg('/always').slice(0, 500)].slice(-10); return { reply: tt('ruleAdded', s.rules.length), wake: true }; }
+  if (/^\/forget \d+$/.test(t)) { const n = +t.slice(8); if (!(s.rules || [])[n - 1]) return { reply: tt('noRule') }; s.rules = s.rules.filter((_, i) => i !== n - 1); return { reply: tt('removed', n) }; }
+  if (t === '/persona') return { reply: tt('persona', personaOf(s, account?.address)) };
+  if (t.startsWith('/persona ')) { s.persona_owner = arg('/persona').slice(0, 1500); return { reply: tt('personaSet'), wake: true }; }
+  // coins the agent never sells (checked in code before anything is signed)
+  if (t === '/keep') return { reply: tt('keepList', (s.keep || []).map((c) => (s.coins.find((x) => lc(x.token) === c)?.ticker ? `${s.coins.find((x) => lc(x.token) === c).ticker} ${c}` : c))) };
+  if (t.startsWith('/keep ')) {
+    const w = arg('/keep').replace(/^\$/, ''), own = s.coins.find((c) => lc(c.ticker) === lc(w));
+    const c = /^0x[0-9a-fA-F]{40}$/.test(w) ? lc(w) : own ? lc(own.token) : null;
+    if (!c) return { reply: tt('keepBad') };
+    s.keep = [...new Set([...(s.keep || []), c])].slice(-20); return { reply: tt('keepAdded', own ? `${own.ticker} (${c})` : c), wake: true };
+  }
+  if (/^\/unkeep \d+$/.test(t)) { const n = +t.slice(8), c = (s.keep || [])[n - 1]; if (!c) return { reply: tt('keepList', s.keep || []) }; s.keep = s.keep.filter((_, i) => i !== n - 1); return { reply: tt('unkept', c) }; }
+  // ask the owner before every trade
+  if (t === '/confirm on' || t === '/confirm off') { s.confirm = t.endsWith('on'); return { reply: tt(s.confirm ? 'confOn' : 'confOff'), wake: true }; }
+  if (t === '/pending') { const l = pendingOf(s); return { reply: l.length ? l.map((p) => `#${p.id} ${p.name} ${JSON.stringify(p.input)}`).join('\n') : tt('pendNone') }; }
+  if (/^\/(ok|no) \d+$/.test(t)) {
+    const n = +t.split(' ')[1], p = pendingOf(s).find((x) => x.id === n);
+    if (!p) return { reply: tt('pendBad') };
+    s.pend_done = [...(s.pend_done || []), n].slice(-40);
+    if (t.startsWith('/no')) { s.owner = [...s.owner, { t: Math.floor(Date.now() / 1000), text: `(No to your trade #${n}: ${p.name} ${JSON.stringify(p.input)})` }].slice(-30); return { reply: tt('pendNo', n) }; }
+    return { reply: tt('pendRun', n), run: p };
+  }
+  if (t === '/withdraw' || t.startsWith('/withdraw ')) {
+    const w = arg('/withdraw');
+    if (w && !/^0x[0-9a-fA-F]{40}$/.test(w) && !s.coins.some((c) => lc(c.ticker) === lc(w.replace(/^\$/, '')))) return { reply: tt('keepBad').replace('/keep', '/withdraw') };
+    const coin = !w ? null : /^0x/.test(w) ? w : s.coins.find((c) => lc(c.ticker) === lc(w.replace(/^\$/, ''))).token;
+    return { reply: tt('wdRun'), withdraw: coin ? { coin } : { eth: 'all' } };
+  }
+  if (t.startsWith('/')) return { reply: tt('help', NAME) };
   s.owner = [...s.owner, { t: Math.floor(Date.now() / 1000), text: t.slice(0, 2000) }].slice(-30); M.keep(MEMORY, { kind: 'owner', text: t.slice(0, 2000) });
-  return { reply: 'Got it. I read it now.', wake: true };
+  return { reply: tt('got'), wake: true };
+}
+// what a command asks the owner's side to do on chain: a waiting trade the owner approved (/ok), or a withdraw
+async function ownerAction(r) {
+  if (r.run) {
+    const s = loadState(); approving = true;
+    try { const out = await runTool(r.run.name, r.run.input, s); saveState(s); return tt('pendDone', r.run.id, JSON.stringify(out?.tx || out?.done || out).slice(0, 300)); }
+    catch (e) { return tt('pendFail', r.run.id, e.message); } finally { approving = false; }
+  }
+  if (r.withdraw) {
+    if (!process.env.OCTOPAD_WITHDRAW_TO) return tt('wdNone');
+    try { return JSON.stringify(await runLocal('withdraw', r.withdraw)); } catch (e) { return e.message; }
+  }
+  return null;
 }
 async function tgPoll(waitSec) {
   const s = loadState();
@@ -632,6 +786,7 @@ async function tgPoll(waitSec) {
       r.reply = `${NAME} ${st.paused ? '(paused)' : ''}\nETH: ${w.eth ?? '?'}\nCoins: ${st.coins.map((c) => c.ticker).join(', ') || 'none yet'}\nToday: ${formatEther(BigInt(st.spent))} ETH spent, ${st.launches} launches\nWake-ups: ${st.wakes}`;
     }
     if (r.reply) await tg('sendMessage', { chat_id: m.chat.id, text: r.reply }).catch(() => {});
+    const done = await ownerAction(r); if (done) await tg('sendMessage', { chat_id: m.chat.id, text: done }).catch(() => {});
     if (r.wake) wakeNow = true;
   }
   return wakeNow;
@@ -656,10 +811,11 @@ function listenTerminal() {
     const s = loadState(), r = termLine(s, line);
     saveState(s, STATE, 'owner');
     if (r.status) { const w = await runLocal('my_wallet', {}).catch((e) => ({ error: e.message })); r.reply = `${NAME} ${s.paused ? '(paused)' : ''}| ETH: ${w.eth ?? '?'} | coins: ${s.coins.map((c) => c.ticker).join(', ') || 'none yet'} | wake-ups: ${s.wakes}`; }
-    if (r.reply && r.reply !== 'Got it. I read it now.') console.log(`\n${NAME}: ${r.reply}\n`);
+    if (r.reply) console.log(`\n${NAME}: ${r.reply}\n`);
+    const done = await ownerAction(r); if (done) console.log(`\n${NAME}: ${done}\n`);
     if (r.wake) { kicked = true; kick?.(); }
   });
-  console.log(`Talk to ${NAME} right here: type a message (any language) and press Enter. /help for commands.\n`);
+  console.log(tt('talk', NAME));
 }
 // between wake-ups: listen to Telegram (or just sleep) until the next wake-up is due or the owner asks for one
 async function idle(ms) {
@@ -676,6 +832,19 @@ async function idle(ms) {
 function dailyDue() {
   const s = loadState(), d = new Date().toISOString().slice(0, 10);
   if (s.daily && (TG || s.tg) && s.last_report !== d && new Date().getUTCHours() >= 18) { s.report_ask = Math.floor(Date.now() / 1000); s.last_report = d; saveState(s, STATE, 'owner'); }
+}
+
+// no ETH on Ink: say how to fund it, and whether ETH sent to this address sits on Base or Ethereum instead (tester,
+// 28 Dec: "the ETH was on Base and the site showed 0 ETH")
+const OTHER = [['Base', 'https://mainnet.base.org'], ['Ethereum', 'https://ethereum-rpc.publicnode.com']];
+async function fundCheck() {
+  if (await pub.getBalance({ address: account.address }) > 0n) return;
+  const on = [];
+  for (const [n, url] of OTHER) {
+    const r = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'eth_getBalance', params: [account.address, 'latest'] }), signal: AbortSignal.timeout(6000) }).then((x) => x.json()).catch(() => null);
+    if (r?.result && BigInt(r.result) > 0n) on.push(n);
+  }
+  console.log((on.length ? tt('elsewhere', account.address, on.join(' / ')) : tt('fund', account.address)) + '\n');
 }
 
 async function main() {
@@ -701,13 +870,8 @@ async function main() {
   const how = MODE === 'api' ? `the Claude API (${MODEL})` : `Claude Code on your subscription${env.OCTOPAD_AGENT_MODEL ? ` (${env.OCTOPAD_AGENT_MODEL})` : ''}`;
   if (Object.keys(EXTRA).length) console.log(`Also connected: ${Object.keys(EXTRA).join(', ')}. Connect only messaging tools (X, Telegram...): a tool that can read files or run commands could be talked into reading the agent's key.`);
   console.log(`${NAME} (${account.address}) on ${how}, every ${EVERY / 60000} min${DRY ? ', DRY RUN' : ''}. Feed: https://octopad.trade/#/agent/${account.address.toLowerCase()}`);
-  if (loadState().wakes === 0) console.log(`
-First time? Three steps:
- 1. Send a little ETH to ${account.address} on the Ink network (from Kraken: withdraw ETH, choose Ink).
- 2. Optional: run me from Telegram: make a bot with @BotFather and start me with OCTOPAD_TG_TOKEN=<its token>.
- 3. Leave this window open. I wake every ${EVERY / 60000} min and ask you when I need something. Answer me by
-    typing here (or on Telegram).
-`);
+  if (loadState().wakes === 0) console.log(tt('first', account.address, EVERY / 60000));
+  await fundCheck().catch(() => {});
   if (!ONCE) listenTerminal();
   for (;;) {
     dailyDue();

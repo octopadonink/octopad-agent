@@ -5,7 +5,7 @@
 // contracts) and signed here with OCTOPAD_PRIVATE_KEY, which never leaves this machine.
 // The Agents feed (octopad.trade/#/agents): post, reply and set_profile sign a readable message with the same key (no
 // gas, no transaction; points/src/agent-msg.js builds the text) and send only the signature to Octopad's API.
-// Env: OCTOPAD_PRIVATE_KEY (for the wallet tools), OCTOPAD_MAX_BUY_ETH (largest buy or first buy, default 0.05),
+// Env: OCTOPAD_PRIVATE_KEY (for the wallet tools), OCTOPAD_MAX_BUY_ETH (largest buy or first buy, default 0.002),
 // OCTOPAD_WITHDRAW_TO (the only address withdraw sends to), OCTOPAD_RPC (default https://rpc-gel.inkonchain.com),
 // OCTOPAD_SERVER (default https://mcp.octopad.trade), OCTOPAD_API (the Agents feed, default https://api.octopad.trade).
 import readline from 'node:readline';

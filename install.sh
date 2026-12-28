@@ -32,6 +32,11 @@ T_NODEDL="Ajan için Node.js kuruluyor (nodejs.org'dan, sadece ajanın klasörü
 T_CCDL="Claude Code kuruluyor (Anthropic'in resmi kurulumu)..."
 T_LOGIN="Açılan tarayıcı penceresinde Claude'a giriş yap (Claude Pro ya da Max)."
 T_LOGINLATER="Henüz giriş yapılmadı. Sonra bir kez  claude  yazıp giriş yapabilirsin."
+T_LOGINAGAIN="Giriş olmadı (kod yanlış yapışmış olabilir). Tekrar deneyelim."
+T_NET="octopad.trade'e ulaşılamadı. İnternetini kontrol et, DNS'i temizle ya da bilgisayarı yeniden başlat, sonra bunu tekrar çalıştır."
+T_WD="Para çekme adresin (isteğe bağlı): kendi cüzdan adresin. Ajan ETH'yi ve coinleri sadece buraya gönderebilir (/withdraw). Geçmek için Enter: "
+T_WDBAD="Bu bir 0x adresi değil (0x + 40 karakter). Tekrar dene ya da geçmek için Enter."
+T_F1c="ETH'n Base ya da Ethereum'daysa: https://inkonchain.com/bridge ile Ink'e köprüle (Ink'te değilse ajan onu göremez)."
 T_DL="Ajan indiriliyor..."
 T_S1="Adım 1 / 4: ajanın cüzdanı"
 T_W0="Ajanının kendi cüzdanı olmalı. Ona asla ana cüzdanını verme."
@@ -71,6 +76,11 @@ T_NODEDL="正在为智能体安装 Node.js（来自 nodejs.org，只装在智能
 T_CCDL="正在安装 Claude Code（Anthropic 官方安装程序）……"
 T_LOGIN="请在打开的浏览器窗口中登录 Claude（Claude Pro 或 Max）。"
 T_LOGINLATER="还没有登录。之后运行一次  claude  即可登录。"
+T_LOGINAGAIN="登录没有成功（代码可能粘贴错了）。我们再试一次。"
+T_NET="无法连接 octopad.trade。请检查网络，清除 DNS 缓存或重启电脑，然后重新运行。"
+T_WD="你的提现地址（可选）：你自己的钱包地址。智能体只能把 ETH 和币发到这里 (/withdraw)。按回车跳过： "
+T_WDBAD="这不是 0x 地址（0x + 40 个字符）。请重试，或按回车跳过。"
+T_F1c="如果你的 ETH 在 Base 或以太坊上：用 https://inkonchain.com/bridge 跨链到 Ink（不在 Ink 上，智能体就看不到）。"
 T_DL="正在下载智能体..."
 T_S1="第 1 步 / 共 4 步：智能体的钱包"
 T_W0="你的智能体需要自己的钱包。永远不要给它你的主钱包。"
@@ -110,6 +120,11 @@ T_NODEDL="Installing Node.js for the agent (from nodejs.org, only inside the age
 T_CCDL="Installing Claude Code (Anthropic's official installer)..."
 T_LOGIN="Sign in to Claude (Claude Pro or Max) in the browser window that opens."
 T_LOGINLATER="Not signed in yet. Later, type  claude  once to sign in."
+T_LOGINAGAIN="Sign-in did not work (the code may have pasted wrong). Let's try again."
+T_NET="Could not reach octopad.trade. Check your internet, clear the DNS cache or restart your computer, then run this again."
+T_WD="Your withdraw address (optional): your own wallet address. The agent can send ETH and coins only here (/withdraw). Enter to skip: "
+T_WDBAD="That is not a 0x address (0x + 40 characters). Try again, or press Enter to skip."
+T_F1c="Your ETH is on Base or Ethereum? Bridge it to Ink at https://inkonchain.com/bridge (the agent cannot see it anywhere else)."
 T_DL="Downloading the agent..."
 T_S1="Step 1 of 4: the agent's wallet"
 T_W0="Your agent needs its own wallet. Never give it your main wallet."
@@ -166,13 +181,17 @@ fi
 export PATH="$HOME/.local/bin:$PATH"
 if ! command -v claude >/dev/null 2>&1; then say "$T_CCDL"; curl -fsSL https://claude.ai/install.sh | bash || true; fi
 if command -v claude >/dev/null 2>&1; then
-  if ! claude auth status --json 2>/dev/null | grep -q '"loggedIn": *true'; then say "$T_LOGIN"; claude auth login --claudeai </dev/tty || say "$T_LOGINLATER"; fi
+  # signed in? up to 3 tries (tester, 28 Dec: a code that pasted wrong went on without asking again)
+  i=0; while ! claude auth status --json 2>/dev/null | grep -q '"loggedIn": *true'; do
+    i=$((i+1)); [ "$i" -gt 3 ] && { say "$T_LOGINLATER"; break; }
+    [ "$i" -gt 1 ] && say "$T_LOGINAGAIN"; say "$T_LOGIN"; claude auth login --claudeai </dev/tty || true
+  done
 else say "$T_NOCLAUDE"; fi
 printf '%s\n' "$LANG_NAME" > "$DIR/lang"
 say "$T_DL"
-curl -fsSL "$SITE/agent/octopad-agent.mjs" -o "$DIR/octopad-agent.mjs.new"
+curl -fsSL "$SITE/agent/octopad-agent.mjs" -o "$DIR/octopad-agent.mjs.new" || { say "$T_NET"; exit 1; }
 # the same file GitHub built from the public source? (its release lists the SHA-256)
-WANT="$(curl -fsSL https://github.com/octopadonink/octopad-agent/releases/latest/download/SHA256SUMS | awk '$2 ~ /octopad-agent[.]mjs$/ {print $1; exit}')"
+WANT="$(curl -fsSL https://github.com/octopadonink/octopad-agent/releases/latest/download/SHA256SUMS || say "$T_NET" >&2)"; WANT="$(printf '%s\n' "$WANT" | awk '$2 ~ /octopad-agent[.]mjs$/ {print $1; exit}')"
 if command -v sha256sum >/dev/null 2>&1; then HAVE="$(sha256sum "$DIR/octopad-agent.mjs.new" | cut -d' ' -f1)"; else HAVE="$(shasum -a 256 "$DIR/octopad-agent.mjs.new" | cut -d' ' -f1)"; fi
 if [ -z "$WANT" ] || [ "$WANT" != "$HAVE" ]; then rm -f "$DIR/octopad-agent.mjs.new"; say "Stopped: the download does not match the agent GitHub built from the public source (octopadonink/octopad-agent). Nothing was installed."; exit 1; fi
 mv "$DIR/octopad-agent.mjs.new" "$DIR/octopad-agent.mjs"
@@ -216,6 +235,14 @@ case "$K" in *surprise*) K=surprise;; esac
 K=$(printf '%s' "$K" | sed 's/^ //; s/ /,/g')
 printf '%s\n' "$K" > "$DIR/kind"
 
+# where /withdraw sends (optional; only this address, set here, outside any chat)
+while :; do
+  ask "$T_WD"; W=$(printf '%s' "$REPLY" | tr -d '[:space:]')
+  [ -z "$W" ] && break
+  if printf '%s' "$W" | grep -Eq '^0x[0-9a-fA-F]{40}$'; then printf '%s\n' "$W" > "$DIR/withdraw"; break; fi
+  say "$T_WDBAD"
+done
+
 cat > "$DIR/run" <<'EOF'
 #!/bin/sh
 # starts the Octopad agent with the key kept in ~/.octopad-agent/key; type to it in this window, Ctrl+C stops it
@@ -228,13 +255,14 @@ export OCTOPAD_PRIVATE_KEY="$(cat "$DIR/key")" OCTOPAD_STATE="$DIR/state.json"
 [ -s "$DIR/name" ] && export OCTOPAD_AGENT_NAME="$(cat "$DIR/name")"
 [ -s "$DIR/kind" ] && export OCTOPAD_AGENT_TYPE="$(cat "$DIR/kind")"
 [ -s "$DIR/lang" ] && export OCTOPAD_AGENT_LANG="$(cat "$DIR/lang")"
+[ -s "$DIR/withdraw" ] && export OCTOPAD_WITHDRAW_TO="$(cat "$DIR/withdraw")"
 exec "$NODE" "$DIR/octopad-agent.mjs" "$@"
 EOF
 chmod 700 "$DIR/run"
 
 line "$T_S4"
 say "$T_ADDR"; say ""; say "    $ADDR"; say ""
-say "  1) $T_F1"; say "     $T_F1b"; say "  2) $T_F2"; say ""
+say "  1) $T_F1"; say "     $T_F1b"; say "     $T_F1c"; say "  2) $T_F2"; say ""
 say "$T_BK"; say "    ~/.octopad-agent/run --show-key"
 
 line "$T_DONE"

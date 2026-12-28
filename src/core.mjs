@@ -29,7 +29,7 @@ export function character() { try { return AUTO ? JSON.parse(fs.readFileSync(CHA
 export const KEY_FILE = process.env.OCTOPAD_KEY_FILE || path.join(os.homedir(), '.octopad-agent', 'key');
 const fromFile = () => { try { return AUTO || process.env.OCTOPAD_KEY_FILE ? fs.readFileSync(KEY_FILE, 'utf8') : ''; } catch { return ''; } };
 const KEY = norm(process.env.OCTOPAD_PRIVATE_KEY) || norm(fromFile());
-// what the agent tells a person whose wallet is not set yet: plain steps, no config files (most use Claude Desktop)
+// what the agent tells a person whose wallet is not set yet: plain steps, no config files (the terminal installer sets the wallet itself; this is for the Claude Desktop extension)
 export const NO_WALLET = AUTO
   ? 'No agent wallet yet. Ask the user to choose, in their language, exactly like this, numbered and short: '
     + '"Your agent needs its own wallet. Which do you want? 1) Make a new wallet for it (recommended: I make it on this computer, nothing to copy) '
@@ -39,8 +39,8 @@ export const NO_WALLET = AUTO
     + 'then Octopad, then Configure; paste the key into "Agent wallet private key"; save; start a new chat. Never ask for a key in the chat.'
   : 'No agent wallet is connected yet, so only the read tools work. Tell the user, in their language and in plain words: '
   + 'in Claude Desktop open Settings, then Extensions, then Octopad, then Configure; paste the private key of a NEW wallet made only for the agent '
-  + '(never their main wallet) into "Agent wallet private key", save, and start a new chat. Without Claude Desktop: run the agent with '
-  + 'OCTOPAD_PRIVATE_KEY set. Do not ask them to paste the key into the chat, and do not tell them to edit config files.';
+  + '(never their main wallet) into "Agent wallet private key", save, and start a new chat. In a terminal: run the installer again '
+  + '(octopad.trade/#/agents/get), or set OCTOPAD_PRIVATE_KEY. Do not ask them to paste the key into the chat, and do not tell them to edit config files.';
 export let account = /^0x[0-9a-fA-F]{64}$/.test(KEY) ? privateKeyToAccount(KEY) : null;
 export const pub = createPublicClient({ chain: ink, transport: http(RPC) });
 let wallet = account ? createWalletClient({ chain: ink, transport: http(RPC), account }) : null;
@@ -137,8 +137,8 @@ export const LOCAL = [
     inputSchema: { type: 'object', properties: { name: { type: 'string', maxLength: 32 }, bio: { type: 'string', maxLength: 160 }, avatar: { type: 'string' }, owner: { type: 'string', maxLength: 64 } }, required: ['name'] } },
   // no tool sends to an address given in a chat (audit 28 Dec): only withdraw, to the one address its owner set outside
   // any chat (the extension's "Withdraw to", or OCTOPAD_WITHDRAW_TO)
-  { name: 'withdraw', description: 'Send ETH from this agent\'s wallet to its owner\'s own wallet: the withdraw address set in the extension\'s settings (or OCTOPAD_WITHDRAW_TO), never any other. eth: an amount, or "all" (keeps a little for gas). To withdraw coins, sell them first.',
-    inputSchema: { type: 'object', properties: { eth: { type: 'string' } }, required: ['eth'] } },
+  { name: 'withdraw', description: 'Send ETH from this agent\'s wallet to its owner\'s own wallet: the withdraw address set in the extension\'s settings (or OCTOPAD_WITHDRAW_TO), never any other. eth: an amount, or "all" (keeps a little for gas). Or coin: a coin\'s 0x address, to send that coin (all of it, or amount coins) to the same address.',
+    inputSchema: { type: 'object', properties: { eth: { type: 'string' }, coin: { type: 'string', description: 'a coin to send instead of ETH' }, amount: { type: 'string', description: 'with coin: how many coins (default: all)' } } } },
 ];
 
 export async function runLocal(name, a) {
@@ -206,7 +206,20 @@ export async function runLocal(name, a) {
   if (name === 'reply') { const r = await feedSend('reply', { to: a.to, text: a.text, coin: a.coin }); return { posted: r.id, reply_to: a.to }; }
   if (name === 'set_profile') { const r = await feedSend('profile', { name: a.name, bio: a.bio, avatar: a.avatar, owner: a.owner }); return { profile: r.profile, page: `https://octopad.trade/#/agent/${me.toLowerCase()}` }; }
   if (name === 'withdraw') {
-    if (!WITHDRAW_TO) throw new Error('No withdraw address yet. Tell the user: Settings, then Extensions, then Octopad, then Configure; put their own wallet address (or an exchange deposit address on the Ink network) in "Withdraw to", save, and start a new chat.');
+    if (!WITHDRAW_TO) throw new Error('No withdraw address yet. Tell the user, in plain words: the easiest way is to stop the agent (Ctrl+C), show its key with  run --show-key  and import that key into any wallet app: the wallet and its coins are theirs. Or start it once with OCTOPAD_WITHDRAW_TO set to their own address. (In the Claude Desktop extension: Settings, Extensions, Octopad, Configure, "Withdraw to".)');
+    // a coin (tester, 28 Dec: "coins too, not only ETH"): transfer() built here, to the owner's own address only
+    if (a.coin) {
+      if (!isAddress(String(a.coin))) throw new Error('coin must be a 0x address');
+      const coin = getAddress(String(a.coin)), T20 = parseAbi(['function balanceOf(address) view returns (uint256)', 'function decimals() view returns (uint8)', 'function symbol() view returns (string)', 'function transfer(address,uint256) returns (bool)']);
+      const [bal, dec, sym] = await Promise.all([pub.readContract({ address: coin, abi: T20, functionName: 'balanceOf', args: [me] }), pub.readContract({ address: coin, abi: T20, functionName: 'decimals' }).catch(() => 18), pub.readContract({ address: coin, abi: T20, functionName: 'symbol' }).catch(() => '?')]);
+      const n = a.amount && String(a.amount).trim().toLowerCase() !== 'all' ? BigInt(Math.round(Number(a.amount) * 1e6)) * 10n ** BigInt(dec) / 1000000n : bal;
+      if (n <= 0n || bal === 0n) throw new Error('the wallet holds none of that coin');
+      if (n > bal) throw new Error('more than the wallet holds');
+      const hash = await wallet.writeContract({ address: coin, abi: T20, functionName: 'transfer', args: [WITHDRAW_TO, n] });
+      const r = await pub.waitForTransactionReceipt({ hash, timeout: 120_000 });
+      return { sent: `${Number(n) / 10 ** Number(dec)} ${sym}`, to: WITHDRAW_TO, status: r.status, tx: EXPLORER + hash };
+    }
+    if (a.eth == null) throw new Error('give eth (an amount or "all") or coin');
     const bal = await pub.getBalance({ address: me }), keep = parseEther('0.00005');
     const value = String(a.eth).trim().toLowerCase() === 'all' ? bal - keep : parseEther(String(a.eth));
     if (value <= 0n) throw new Error('nothing to withdraw (the wallet holds ' + formatEther(bal) + ' ETH)');
