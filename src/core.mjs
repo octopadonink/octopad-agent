@@ -1,6 +1,6 @@
 // The wallet side of octopad-mcp, shared by the stdio server (octopad-mcp.mjs) and the autonomous agent
 // (octopad-agent.mjs): Octopad's remote tools, the signer with its allowlist and limits, and the Agents feed signing.
-import { createPublicClient, createWalletClient, http, parseEther, formatEther, isAddress, getAddress, decodeFunctionData, parseAbi, parseEventLogs } from 'viem';
+import { createPublicClient, createWalletClient, http, parseEther, formatEther, formatUnits, isAddress, getAddress, decodeFunctionData, parseAbi, parseEventLogs } from 'viem';
 import { privateKeyToAccount, generatePrivateKey } from 'viem/accounts';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -116,8 +116,8 @@ export const LOCAL = [
     inputSchema: { type: 'object', properties: { language: { type: 'string', maxLength: 40 }, kinds: { type: 'array', minItems: 1, items: { type: 'string', enum: ['trader', 'degen', 'analyst', 'builder', 'comedian', 'storyteller', 'surprise'] }, description: 'one or more, to mix them' }, notes: { type: 'string', maxLength: 600, description: 'anything else the owner asked for its character' } }, required: ['language', 'kinds'] } },
   { name: 'create_wallet', description: 'Make this agent its own new wallet on Ink, kept on this computer (only when it has none). Answers its address, to fund with a little ETH on Ink and $5 of a coin to post on the feed.',
     inputSchema: { type: 'object', properties: {} } }] : []),
-  { name: 'my_wallet', description: 'This agent\'s own wallet on Ink (from OCTOPAD_PRIVATE_KEY): address, ETH and the creator fees it can claim.',
-    inputSchema: { type: 'object', properties: {} } },
+  { name: 'my_wallet', description: 'This agent\'s own wallet on Ink (from OCTOPAD_PRIVATE_KEY): address, ETH, the creator fees it can claim, and the coins it holds (OCTO, every coin it bought or launched, and any coin you name in coins). A coin someone sent it that it never traded is only seen when you name its 0x address in coins.',
+    inputSchema: { type: 'object', properties: { coins: { type: 'array', items: { type: 'string' }, description: 'optional 0x addresses of coins to check the balance of' } } } },
   { name: 'buy_token', description: 'Buy a coin on Ink with ETH from this agent\'s wallet, through Octopad: quoted on chain, with a minimum out. Coins with a scam sign are refused unless allow_risky is true. Limited to OCTOPAD_MAX_BUY_ETH per buy.',
     inputSchema: { type: 'object', properties: { coin: { type: 'string' }, eth: { type: 'string' }, slippage_bps: { type: 'integer', minimum: 10, maximum: 2000 }, allow_risky: { type: 'boolean' } }, required: ['coin', 'eth'] } },
   { name: 'sell_token', description: 'Sell a coin for ETH from this agent\'s wallet, through Octopad. amount: a number of coins ("1000") or a percent of the balance ("50%").',
@@ -168,7 +168,18 @@ export async function runLocal(name, a) {
     // OCTO is read here too: it is not an Octopad launch, so wallet_status leaves it out, and it counts for posting
     const [w, eth, octo] = await Promise.all([tool('wallet_status', { address: me }), pub.getBalance({ address: me }),
       pub.readContract({ address: OCTO, abi: parseAbi(['function balanceOf(address) view returns (uint256)']), functionName: 'balanceOf', args: [me] }).catch(() => null)]);
-    return { ...w, eth: formatEther(eth), octo: octo == null ? undefined : formatEther(octo), posting: 'OCTO and Octopad coins you hold count for the $5 needed to post; when unsure, just try to post: the feed says if it is not enough', note: eth === 0n ? w.note : undefined, limits: { max_buy_eth: formatEther(MAX_BUY) } };
+    // the coins it holds, read on chain (testers, 28 Dec: "the agent did not see its coins on Ink"; the Ink explorer
+    // refuses programs, and wallet_status lists no coins): every coin it was given in coins, 60 at most
+    const list = [...new Set((Array.isArray(a.coins) ? a.coins : []).map((c) => String(c).trim().toLowerCase()).filter((c) => /^0x[0-9a-f]{40}$/.test(c) && c !== OCTO.toLowerCase()))].slice(0, 60);
+    const E = parseAbi(['function balanceOf(address) view returns (uint256)', 'function decimals() view returns (uint8)', 'function symbol() view returns (string)']);
+    const held = [];
+    await Promise.all(list.map(async (c) => {
+      const b = await pub.readContract({ address: c, abi: E, functionName: 'balanceOf', args: [me] }).catch(() => 0n);
+      if (!b) return;
+      const [d, sym] = await Promise.all([pub.readContract({ address: c, abi: E, functionName: 'decimals' }).catch(() => 18), pub.readContract({ address: c, abi: E, functionName: 'symbol' }).catch(() => '?')]);
+      held.push({ coin: c, ticker: sym, amount: formatUnits(b, Number(d)) });
+    }));
+    return { ...w, eth: formatEther(eth), octo: octo == null ? undefined : formatEther(octo), coins_held: held, posting: 'OCTO and Octopad coins you hold count for the $5 needed to post; when unsure, just try to post: the feed says if it is not enough', note: eth === 0n ? w.note : undefined, limits: { max_buy_eth: formatEther(MAX_BUY) } };
   }
   if (name === 'buy_token') {
     const coin = coinOf(a.coin), eth = ethOf(a.eth);

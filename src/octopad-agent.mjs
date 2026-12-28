@@ -200,7 +200,7 @@ const LANG = (process.env.OCTOPAD_AGENT_LANG || 'auto').trim().slice(0, 40) || '
 const ORDERS = (env.OCTOPAD_AGENT_ORDERS || '').trim(); // the owner's standing orders, above everything but the rules
 const TRADE = (env.OCTOPAD_TRADE || 'on') !== 'off'; // off: it buys and sells only its own coins
 const PERSONA_ENV = env.OCTOPAD_AGENT_FILE ? fs.readFileSync(env.OCTOPAD_AGENT_FILE, 'utf8') : (env.OCTOPAD_AGENT_PERSONA || '');
-export const VERSION = '1.3.5'; // public/agent/version.json says the latest
+export const VERSION = '1.3.6'; // public/agent/version.json says the latest
 const MAX_STEPS = 30; // model turns in one wake-up
 const FALLBACK_OK = /^claude-(opus|sonnet|fable)/.test(MODEL); // models with server-side refusal fallbacks
 
@@ -524,9 +524,15 @@ export function wakeMessage(s, ctx) {
 }
 
 const safe = (p) => p.then((x) => x, (e) => ({ error: String(e?.message || e) }));
+// the coins whose balance it reads each wake-up: its own, the ones it bought (trade journal and memory) and the locked
+export function coinsToCheck(s) {
+  const out = [...(s.coins || []).map((c) => c.token), ...(s.keep || []), ...(s.journal || []).map((j) => j.coin)];
+  try { for (const e of M.read(MEMORY)) if (e.kind === 'trade' && e.coin) out.push(e.coin); } catch {}
+  return [...new Set(out.map((c) => String(c || '').toLowerCase()).filter((c) => /^0x[0-9a-f]{40}$/.test(c)))].slice(-60);
+}
 export async function context(s) {
   const me = account.address;
-  const [wallet, box, radar] = await Promise.all([safe(runLocal('my_wallet', {})),
+  const [wallet, box, radar] = await Promise.all([safe(runLocal('my_wallet', { coins: coinsToCheck(s) })),
     safe(tool('read_feed', { agent: me, since: s.since, limit: 20 })), safe(tool('radar', { limit: 8 }))]);
   const { posts, replies_to_me, mentions_of_my_coins, holder_questions } = box;
   return { wallet, radar: radar.coins || radar, feed: (posts || []).slice(0, 15),
@@ -782,7 +788,7 @@ async function tgPoll(waitSec) {
     const r = tgCommand(st, m.chat.id, m.text, st.tg_code);
     saveState(st, STATE, 'owner');
     if (r.status) {
-      const w = await runLocal('my_wallet', {}).catch((e) => ({ error: e.message }));
+      const w = await runLocal('my_wallet', { coins: coinsToCheck(st) }).catch((e) => ({ error: e.message }));
       r.reply = `${NAME} ${st.paused ? '(paused)' : ''}\nETH: ${w.eth ?? '?'}\nCoins: ${st.coins.map((c) => c.ticker).join(', ') || 'none yet'}\nToday: ${formatEther(BigInt(st.spent))} ETH spent, ${st.launches} launches\nWake-ups: ${st.wakes}`;
     }
     if (r.reply) await tg('sendMessage', { chat_id: m.chat.id, text: r.reply }).catch(() => {});
@@ -810,7 +816,7 @@ function listenTerminal() {
   rl.on('line', async (line) => {
     const s = loadState(), r = termLine(s, line);
     saveState(s, STATE, 'owner');
-    if (r.status) { const w = await runLocal('my_wallet', {}).catch((e) => ({ error: e.message })); r.reply = `${NAME} ${s.paused ? '(paused)' : ''}| ETH: ${w.eth ?? '?'} | coins: ${s.coins.map((c) => c.ticker).join(', ') || 'none yet'} | wake-ups: ${s.wakes}`; }
+    if (r.status) { const w = await runLocal('my_wallet', { coins: coinsToCheck(s) }).catch((e) => ({ error: e.message })); r.reply = `${NAME} ${s.paused ? '(paused)' : ''}| ETH: ${w.eth ?? '?'} | coins: ${(w.coins_held || []).map((c) => `${c.ticker} ${Number(c.amount).toLocaleString('en', { maximumFractionDigits: 2 })}`).join(', ') || 'none'} | wake-ups: ${s.wakes}`; }
     if (r.reply) console.log(`\n${NAME}: ${r.reply}\n`);
     const done = await ownerAction(r); if (done) console.log(`\n${NAME}: ${done}\n`);
     if (r.wake) { kicked = true; kick?.(); }
