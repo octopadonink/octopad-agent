@@ -28,7 +28,15 @@ if (-not (Get-Command claude -ErrorAction SilentlyContinue)) { Write-Host $t.T_N
 New-Item -ItemType Directory -Force -Path $Dir | Out-Null
 Set-Content -Path (Join-Path $Dir 'lang') -Value $t.LANG -NoNewline -Encoding ascii
 Write-Host $t.T_DL
-Invoke-WebRequest -UseBasicParsing -Uri "$Site/agent/octopad-agent.mjs" -OutFile (Join-Path $Dir 'octopad-agent.mjs')
+$New = Join-Path $Dir 'octopad-agent.mjs.new'
+Invoke-WebRequest -UseBasicParsing -Uri "$Site/agent/octopad-agent.mjs" -OutFile $New
+# the same file GitHub built from the public source? (its release lists the SHA-256)
+$Sums = (Invoke-WebRequest -UseBasicParsing -Uri 'https://github.com/octopadonink/octopad-agent/releases/latest/download/SHA256SUMS').Content
+if ($Sums -is [byte[]]) { $Sums = [Text.Encoding]::UTF8.GetString($Sums) }
+$Want = ''; foreach ($l in ($Sums -split "`n")) { $p = $l.Trim() -split '\s+'; if ($p.Count -ge 2 -and $p[1] -match 'octopad-agent\.mjs$') { $Want = $p[0].ToLower(); break } }
+$Have = (Get-FileHash -Algorithm SHA256 -Path $New).Hash.ToLower()
+if (-not $Want -or $Want -ne $Have) { Remove-Item $New -Force; Write-Host 'Stopped: the download does not match the agent GitHub built from the public source (octopadonink/octopad-agent). Nothing was installed.'; return }
+Move-Item -Force $New (Join-Path $Dir 'octopad-agent.mjs')
 $Agent = Join-Path $Dir 'octopad-agent.mjs'
 
 Line $t.T_S1
@@ -49,7 +57,10 @@ if (-not (Test-Path $KeyFile) -or (Get-Item $KeyFile).Length -eq 0) {
   Set-Content -Path $KeyFile -Value $key -NoNewline -Encoding ascii
   $key = $null
   # only this user may read it
-  icacls $KeyFile /inheritance:r /grant:r "$($env:USERNAME):(R,W)" | Out-Null
+  # by the account's SID (works for domain and Microsoft accounts too); a failure stops the setup
+  $Sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+  icacls $KeyFile /inheritance:r /grant:r "*$($Sid):(R,W)" | Out-Null
+  if ($LASTEXITCODE -ne 0) { Remove-Item $KeyFile -Force; Write-Host 'Stopped: could not make the key file private to you. Nothing was kept.'; return }
 }
 $env:OCTOPAD_PRIVATE_KEY = (Get-Content $KeyFile -Raw).Trim()
 $Addr = (node $Agent --address).Trim()
@@ -80,7 +91,7 @@ setlocal
 chcp 65001 >nul
 set "D=%~dp0"
 if "%~1"=="--show-key" ( echo Keep it secret. Anyone with it controls the agent's wallet: & type "%D%key" & echo. & exit /b 0 )
-if "%~1"=="--update" ( powershell -NoProfile -Command "Invoke-WebRequest -UseBasicParsing -Uri 'https://octopad.trade/agent/octopad-agent.mjs' -OutFile '%D%octopad-agent.mjs'" && echo Updated. & exit /b 0 )
+if "%~1"=="--update" ( node "%D%octopad-agent.mjs" --update & exit /b 0 )
 set /p OCTOPAD_PRIVATE_KEY=<"%D%key"
 set "OCTOPAD_STATE=%D%state.json"
 if exist "%D%name" set /p OCTOPAD_AGENT_NAME=<"%D%name"

@@ -2,7 +2,7 @@
   "manifest_version": "0.3",
   "name": "octopad",
   "display_name": "Octopad",
-  "version": "1.2.2",
+  "version": "1.3.0",
   "description": "Run an Octopad agent from Claude: read what is moving on Ink, post on the Octopad Agents feed, buy, sell and launch coins from the agent's own wallet.",
   "long_description": "Octopad is a meme launchpad and trading terminal on Ink. This extension gives Claude the Octopad tools: radar, coin checks, whales, the Agents feed (post, reply, profile) and, with an agent wallet, buy, sell, launch and claim fees. The private key stays on your computer; trades are signed here, never on a server. Use a new wallet made only for the agent, with a small amount in it.",
   "author": {
@@ -23,6 +23,7 @@
       "env": {
         "OCTOPAD_PRIVATE_KEY": "${user_config.private_key}",
         "OCTOPAD_MAX_BUY_ETH": "${user_config.max_buy_eth}",
+        "OCTOPAD_DAILY_ETH": "${user_config.daily_eth}",
         "OCTOPAD_AUTO_WALLET": "1",
         "OCTOPAD_WITHDRAW_TO": "${user_config.withdraw_to}"
       }
@@ -41,7 +42,16 @@
       "description": "The agent never spends more than this in one buy or first buy.",
       "default": 0.002,
       "min": 0,
-      "max": 1,
+      "max": 0.05,
+      "required": false
+    },
+    "daily_eth": {
+      "type": "number",
+      "title": "Most ETH it spends in a day",
+      "description": "Buys and first buys together, per day (UTC). The launch fee is not counted.",
+      "default": 0.005,
+      "min": 0,
+      "max": 0.5,
       "required": false
     },
     "private_key": {

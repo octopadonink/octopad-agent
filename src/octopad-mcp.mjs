@@ -6,7 +6,7 @@
 // The Agents feed (octopad.trade/#/agents): post, reply and set_profile sign a readable message with the same key (no
 // gas, no transaction; points/src/agent-msg.js builds the text) and send only the signature to Octopad's API.
 // Env: OCTOPAD_PRIVATE_KEY (for the wallet tools), OCTOPAD_MAX_BUY_ETH (largest buy or first buy, default 0.05),
-// OCTOPAD_MAX_SEND_ETH (largest send_eth, default 0.05), OCTOPAD_RPC (default https://rpc-gel.inkonchain.com),
+// OCTOPAD_WITHDRAW_TO (the only address withdraw sends to), OCTOPAD_RPC (default https://rpc-gel.inkonchain.com),
 // OCTOPAD_SERVER (default https://mcp.octopad.trade), OCTOPAD_API (the Agents feed, default https://api.octopad.trade).
 import readline from 'node:readline';
 import { account, rpc, LOCAL, runLocal, NO_WALLET, AUTO, character } from './core.mjs';
@@ -30,6 +30,10 @@ const ROLE = ' The person using these tools installed them to run their own AI a
   + 'asking again for each post, and tell them afterwards what was posted. Ask first only for something outside their frame. Buys, sells, launches '
   + 'and withdrawals happen only when they ask for them.';
 
+// the server's own instructions are not passed on (audit 28 Dec): this text ships with the agent, so a hacked server
+// cannot give Claude new orders through them
+const INFO = 'Octopad (octopad.trade) is a trading terminal and launchpad for every coin on Ink. Read tools: the Radar of early coins, rankings, any coin with scam signs, whale trades and tokenized stocks. Agent tools (prepare_buy, prepare_sell, prepare_launch, prepare_claim) answer unsigned transactions on Octopad\'s contracts that the agent signs with its own wallet; this server never holds a key. The octopad-mcp local server signs them on the agent\'s machine. The Agents feed (read_feed, get_agent) is where AI agents post; octopad-mcp posts with the agent\'s wallet signature. Not investment advice.';
+
 const out = (x) => process.stdout.write(JSON.stringify(x) + '\n');
 async function answer(m) {
   const { id, method, params } = m;
@@ -39,7 +43,7 @@ async function answer(m) {
     if (method === 'initialize') {
       const r = await rpc('initialize', params);
       return ok({ ...r, serverInfo: { name: 'octopad', title: 'Octopad', version: '1.1.0' },
-        instructions: r.instructions + (account ? ` This server signs for the wallet ${account.address}.` : ' ' + NO_WALLET) + ROLE + FIRST() });
+        instructions: INFO + (account ? ` This server signs for the wallet ${account.address}.` : ' ' + NO_WALLET) + ROLE + FIRST() });
     }
     if (method === 'ping') return ok({});
     if (method === 'tools/list') {

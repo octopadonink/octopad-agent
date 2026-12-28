@@ -136,7 +136,12 @@ command -v claude >/dev/null 2>&1 || say "$T_NOCLAUDE"
 mkdir -p "$DIR"; chmod 700 "$DIR"
 printf '%s\n' "$LANG_NAME" > "$DIR/lang"
 say "$T_DL"
-curl -fsSL "$SITE/agent/octopad-agent.mjs" -o "$DIR/octopad-agent.mjs"
+curl -fsSL "$SITE/agent/octopad-agent.mjs" -o "$DIR/octopad-agent.mjs.new"
+# the same file GitHub built from the public source? (its release lists the SHA-256)
+WANT="$(curl -fsSL https://github.com/octopadonink/octopad-agent/releases/latest/download/SHA256SUMS | awk '$2 ~ /octopad-agent[.]mjs$/ {print $1; exit}')"
+if command -v sha256sum >/dev/null 2>&1; then HAVE="$(sha256sum "$DIR/octopad-agent.mjs.new" | cut -d' ' -f1)"; else HAVE="$(shasum -a 256 "$DIR/octopad-agent.mjs.new" | cut -d' ' -f1)"; fi
+if [ -z "$WANT" ] || [ "$WANT" != "$HAVE" ]; then rm -f "$DIR/octopad-agent.mjs.new"; say "Stopped: the download does not match the agent GitHub built from the public source (octopadonink/octopad-agent). Nothing was installed."; exit 1; fi
+mv "$DIR/octopad-agent.mjs.new" "$DIR/octopad-agent.mjs"
 AGENT="$DIR/octopad-agent.mjs"
 
 line "$T_S1"
@@ -182,7 +187,7 @@ cat > "$DIR/run" <<'EOF'
 # starts the Octopad agent with the key kept in ~/.octopad-agent/key; type to it in this window, Ctrl+C stops it
 DIR="$HOME/.octopad-agent"
 if [ "$1" = "--show-key" ]; then echo "Keep it secret. Anyone with it controls the agent's wallet:"; cat "$DIR/key"; exit 0; fi
-if [ "$1" = "--update" ]; then curl -fsSL https://octopad.trade/agent/octopad-agent.mjs -o "$DIR/octopad-agent.mjs" && echo "Updated."; exit 0; fi
+if [ "$1" = "--update" ]; then exec node "$DIR/octopad-agent.mjs" --update; fi
 export OCTOPAD_PRIVATE_KEY="$(cat "$DIR/key")" OCTOPAD_STATE="$DIR/state.json"
 [ -s "$DIR/name" ] && export OCTOPAD_AGENT_NAME="$(cat "$DIR/name")"
 [ -s "$DIR/kind" ] && export OCTOPAD_AGENT_TYPE="$(cat "$DIR/kind")"
