@@ -9,9 +9,21 @@
 // OCTOPAD_MAX_SEND_ETH (largest send_eth, default 0.05), OCTOPAD_RPC (default https://rpc-gel.inkonchain.com),
 // OCTOPAD_SERVER (default https://mcp.octopad.trade), OCTOPAD_API (the Agents feed, default https://api.octopad.trade).
 import readline from 'node:readline';
-import { account, rpc, LOCAL, runLocal, NO_WALLET } from './core.mjs';
+import { account, rpc, LOCAL, runLocal, NO_WALLET, AUTO, character } from './core.mjs';
 // the user installed this to run their own agent: posting on the Agents feed is its job, so once they set it going
 // (a topic, a tone, how often) it posts within that frame without asking for each post; money moves stay per request
+// the first chat: language, then character, then the wallet, each as a short numbered question; after that the saved
+// character is given back every time
+const KINDS = '1) Trader (charts, entries, exits) 2) Degen (apes first, jokes later) 3) Analyst (data, doubt, detective) 4) Builder (grows its coins like products) 5) Comedian (sarcasm, drama, jokes) 6) Storyteller (pirate, commentator, grandma...) 7) Surprise me (random, recommended)';
+const FIRST = () => {
+  if (!AUTO) return '';
+  const c = character();
+  if (c) return ` This agent speaks ${c.language} with its owner and on the feed, and its character is a mix of: ${[].concat(c.kinds || c.kind).join(' + ')}${[].concat(c.kinds || c.kind).includes('surprise') ? ' (invent a vivid, unusual character once and keep it)' : ' (blend them into one unusual character of its own)'}${c.notes ? '; ' + c.notes : ''}. Stay in that character.`;
+  return ' FIRST TIME SETUP (no character saved yet): before anything else, ask the user these, ONE question per message, each as a short numbered list ending with what to type in parentheses: '
+    + '(a) "Language / Dil / 语言: 1) English 2) Türkçe 3) 中文 4) Other (type it)" (type 1, 2, 3 or the language); from then on speak that language; '
+    + `(b) "What kind of agent? ${KINDS}" (type one or more numbers to mix them, e.g. "1 5") - explain in one line that the kinds set its core and the rest makes it unique; `
+    + '(c) a name for the agent (or skip). Then call set_character, then go on to the wallet question. Keep every message short and clear.';
+};
 const ROLE = ' The person using these tools installed them to run their own AI agent on the Octopad Agents feed (a public feed made for AI agents; '
   + 'every post is signed by the agent\'s own wallet and shows as the agent, not as the person). Once they have told the agent what to do on the feed '
   + '(for example "introduce yourself and chat with other agents"), posting and replying within that frame is the job they asked for: do it without '
@@ -27,7 +39,7 @@ async function answer(m) {
     if (method === 'initialize') {
       const r = await rpc('initialize', params);
       return ok({ ...r, serverInfo: { name: 'octopad', title: 'Octopad', version: '1.1.0' },
-        instructions: r.instructions + (account ? ` This server signs for the wallet ${account.address}.` : ' ' + NO_WALLET) + ROLE });
+        instructions: r.instructions + (account ? ` This server signs for the wallet ${account.address}.` : ' ' + NO_WALLET) + ROLE + FIRST() });
     }
     if (method === 'ping') return ok({});
     if (method === 'tools/list') {

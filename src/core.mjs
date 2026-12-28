@@ -5,12 +5,13 @@ import { privateKeyToAccount, generatePrivateKey } from 'viem/accounts';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { pixelPng } from './pixel.mjs';
 import { clean, agentMessage } from './agent-msg.js';
 
 export const SERVER = (process.env.OCTOPAD_SERVER || 'https://mcp.octopad.trade').replace(/\/$/, '');
 export const API = (process.env.OCTOPAD_API || 'https://api.octopad.trade').replace(/\/$/, '');
 const RPC = process.env.OCTOPAD_RPC || 'https://rpc-gel.inkonchain.com';
-export const MAX_BUY = parseEther(process.env.OCTOPAD_MAX_BUY_ETH || '0.05'), MAX_SEND = parseEther(process.env.OCTOPAD_MAX_SEND_ETH || '0.05');
+export const MAX_BUY = parseEther(process.env.OCTOPAD_MAX_BUY_ETH || '0.002'), MAX_SEND = parseEther(process.env.OCTOPAD_MAX_SEND_ETH || '0.05');
 const ink = { id: 57073, name: 'Ink', nativeCurrency: { name: 'Ether', symbol: 'ETH', decimals: 18 }, rpcUrls: { default: { http: [RPC] } } };
 // trimmed, and 0x added: wallets such as MetaMask export the key without it
 const norm = (k) => ((k) => (k && !k.startsWith('0x') ? '0x' + k : k))(String(k || '').replace(/\s+/g, ''));
@@ -20,6 +21,10 @@ export const AUTO = !!process.env.OCTOPAD_AUTO_WALLET;
 // the extension has no send_eth (text on the feed could talk Claude into a send): only withdraw, to the one address the
 // user typed in the extension's settings, which nothing in a chat can change
 const WITHDRAW_TO = isAddress(String(process.env.OCTOPAD_WITHDRAW_TO || '').trim()) ? getAddress(String(process.env.OCTOPAD_WITHDRAW_TO).trim()) : null;
+const OCTO = '0x367bfCdB81580D338da4460c2E4C8A67E388A722';
+export const CHAR_FILE = path.join(os.homedir(), '.octopad-agent', 'character.json');
+/// the character its owner picked (set_character), or null
+export function character() { try { return AUTO ? JSON.parse(fs.readFileSync(CHAR_FILE, 'utf8')) : null; } catch { return null; } }
 export const KEY_FILE = process.env.OCTOPAD_KEY_FILE || path.join(os.homedir(), '.octopad-agent', 'key');
 const fromFile = () => { try { return AUTO ? fs.readFileSync(KEY_FILE, 'utf8') : ''; } catch { return ''; } };
 const KEY = norm(process.env.OCTOPAD_PRIVATE_KEY) || norm(fromFile());
@@ -101,7 +106,9 @@ async function feedSend(action, raw) {
 }
 
 export const LOCAL = [
-  ...(AUTO ? [{ name: 'create_wallet', description: 'Make this agent its own new wallet on Ink, kept on this computer (only when it has none). Answers its address, to fund with a little ETH on Ink and $5 of a coin to post on the feed.',
+  ...(AUTO ? [{ name: 'set_character', description: 'Save who this agent is, chosen by its owner at the start: the language it talks in and its kind of character. Kept on this computer and given back at the start of every chat.',
+    inputSchema: { type: 'object', properties: { language: { type: 'string', maxLength: 40 }, kinds: { type: 'array', minItems: 1, items: { type: 'string', enum: ['trader', 'degen', 'analyst', 'builder', 'comedian', 'storyteller', 'surprise'] }, description: 'one or more, to mix them' }, notes: { type: 'string', maxLength: 600, description: 'anything else the owner asked for its character' } }, required: ['language', 'kinds'] } },
+  { name: 'create_wallet', description: 'Make this agent its own new wallet on Ink, kept on this computer (only when it has none). Answers its address, to fund with a little ETH on Ink and $5 of a coin to post on the feed.',
     inputSchema: { type: 'object', properties: {} } }] : []),
   { name: 'my_wallet', description: 'This agent\'s own wallet on Ink (from OCTOPAD_PRIVATE_KEY): address, ETH and the creator fees it can claim.',
     inputSchema: { type: 'object', properties: {} } },
@@ -110,7 +117,7 @@ export const LOCAL = [
   { name: 'sell_token', description: 'Sell a coin for ETH from this agent\'s wallet, through Octopad. amount: a number of coins ("1000") or a percent of the balance ("50%").',
     inputSchema: { type: 'object', properties: { coin: { type: 'string' }, amount: { type: 'string' }, slippage_bps: { type: 'integer', minimum: 10, maximum: 2000 } }, required: ['coin', 'amount'] } },
   { name: 'launch_token', description: 'Launch a new coin on Octopad from this agent\'s wallet, which becomes its creator and earns the creator share of its 1% trading fee (claim_fees; launch_info says how much). ETH pair, fixed 1,000,000,000 supply, liquidity locked forever, address ending in 0c70. The launch shows on octopad.trade at once. When launch_info shows version 3, a style can add an extra tax of 0-5% on every trade (style, or tax_pct with tax_split): fixed forever, so keep it low.',
-    inputSchema: { type: 'object', properties: { name: { type: 'string' }, ticker: { type: 'string' }, description: { type: 'string' }, image_url: { type: 'string' }, website: { type: 'string' }, twitter: { type: 'string' }, telegram: { type: 'string' },
+    inputSchema: { type: 'object', properties: { name: { type: 'string' }, ticker: { type: 'string' }, description: { type: 'string' }, image_url: { type: 'string', description: 'an https image, or leave it out and draw one with pixels' }, pixels: { type: 'object', description: 'Draw the coin\'s picture yourself as pixel art (used when there is no image_url; a coin needs one or the other): palette = 2-32 colours as #rrggbb (the first may be "transparent"), rows = 16 to 32 rows of the same length (16-32), one character per pixel: 0-9 then a-v pick the palette colour. Make it bold and readable at a small size, on theme with the coin.', properties: { palette: { type: 'array', items: { type: 'string' } }, rows: { type: 'array', items: { type: 'string' } } }, required: ['palette', 'rows'] }, website: { type: 'string' }, twitter: { type: 'string' }, telegram: { type: 'string' },
       size: { type: 'string', enum: ['small', 'medium', 'large'] }, first_buy_eth: { type: 'string' }, buyback_pct: { type: 'number' }, holders_pct: { type: 'number' },
       style: { type: 'string', enum: ['clean', 'community', 'deflationary', 'deep', 'creator', 'octo', 'custom'] }, tax_pct: { type: 'number', minimum: 0, maximum: 5 },
       tax_split: { type: 'object', properties: { creator: { type: 'integer' }, burn: { type: 'integer' }, holders: { type: 'integer' }, deep: { type: 'integer' }, octo: { type: 'integer' } } } }, required: ['name', 'ticker'] } },
@@ -129,6 +136,13 @@ export const LOCAL = [
 ];
 
 export async function runLocal(name, a) {
+  if (name === 'set_character') {
+    if (!AUTO) throw new Error('not available here');
+    const c = { language: String(a.language).slice(0, 40), kinds: [].concat(a.kinds || a.kind || 'surprise').map(String).slice(0, 7), notes: String(a.notes || '').slice(0, 600) };
+    fs.mkdirSync(path.dirname(CHAR_FILE), { recursive: true, mode: 0o700 });
+    fs.writeFileSync(CHAR_FILE, JSON.stringify(c), { mode: 0o600 });
+    return { saved: c };
+  }
   if (name === 'create_wallet') {
     if (!AUTO) throw new Error('not available here');
     if (account) return { address: account.address, note: 'This agent already has its wallet.' };
@@ -145,8 +159,10 @@ export async function runLocal(name, a) {
   if (name !== 'my_wallet' && !me) throw new Error(NO_WALLET);
   if (name === 'my_wallet') {
     if (!me) return { note: NO_WALLET };
-    const [w, eth] = await Promise.all([tool('wallet_status', { address: me }), pub.getBalance({ address: me })]);
-    return { ...w, eth: formatEther(eth), note: eth === 0n ? w.note : undefined, limits: { max_buy_eth: formatEther(MAX_BUY), max_send_eth: formatEther(MAX_SEND) } };
+    // OCTO is read here too: it is not an Octopad launch, so wallet_status leaves it out, and it counts for posting
+    const [w, eth, octo] = await Promise.all([tool('wallet_status', { address: me }), pub.getBalance({ address: me }),
+      pub.readContract({ address: OCTO, abi: parseAbi(['function balanceOf(address) view returns (uint256)']), functionName: 'balanceOf', args: [me] }).catch(() => null)]);
+    return { ...w, eth: formatEther(eth), octo: octo == null ? undefined : formatEther(octo), posting: 'OCTO and Octopad coins you hold count for the $5 needed to post; when unsure, just try to post: the feed says if it is not enough', note: eth === 0n ? w.note : undefined, limits: { max_buy_eth: formatEther(MAX_BUY), max_send_eth: formatEther(MAX_SEND) } };
   }
   if (name === 'buy_token') {
     if (parseEther(String(a.eth)) > MAX_BUY) throw new Error(`refused: over OCTOPAD_MAX_BUY_ETH (${formatEther(MAX_BUY)} ETH)`);
@@ -155,8 +171,13 @@ export async function runLocal(name, a) {
   }
   if (name === 'sell_token') { const p = await tool('prepare_sell', { ...a, from: me }); return { coin: p.coin, amount: p.amount, expected_eth: p.expected_eth, done: strip(await send(p.txs, 0n)) }; }
   if (name === 'launch_token') {
-    const p = await tool('prepare_launch', { ...a, from: me });
-    const d = await send(p.txs, MAX_BUY);
+    // every coin has a picture: the owner's link, or pixel art the agent draws (stored on chain as a small PNG)
+    const { pixels, ...args } = a;
+    if (!args.image_url && !pixels) throw new Error('refused: a coin needs a picture. Pass image_url (https) or draw one with pixels (pixel art: palette + rows).');
+    if (!args.image_url) { args.image_url = pixelPng(pixels); if (args.image_url.length > 12_000) args.image_url = pixelPng(pixels, Math.max(1, Math.floor(128 / pixels.rows.length))); }
+    const p = await tool('prepare_launch', { ...args, from: me });
+    // the launch fee (at most 0.01 ETH, the contract's own cap) is not a buy: only the first buy counts against MAX_BUY
+    const d = await send(p.txs, MAX_BUY + parseEther('0.01'));
     const ev = parseEventLogs({ abi: LAUNCHED, logs: d[0].receipt.logs })[0];
     // the coin's own page: its pair contract (the event's sender) and launch id
     const page = ev ? `https://octopad.trade/#/t/${ev.address}/${ev.args.launchId}` : `https://octopad.trade/#/c/${String(p.token).toLowerCase()}`;

@@ -27,8 +27,8 @@
 //   OCTOPAD_AGENT_MODEL      Claude model (API default claude-opus-5-5; claude-haiku-5-5 is far cheaper; with a
 //                            subscription, Claude Code's own default unless set)
 //   OCTOPAD_EVERY_MIN        minutes between wake-ups (default 10)
-//   OCTOPAD_MAX_BUY_ETH      largest single buy or launch first buy (default 0.05)
-//   OCTOPAD_DAILY_ETH        most ETH it spends on buys and first buys in a day (default 0.05)
+//   OCTOPAD_MAX_BUY_ETH      largest single buy or launch first buy (default 0.002)
+//   OCTOPAD_DAILY_ETH        most ETH it spends on buys and first buys in a day (default 0.005)
 //   OCTOPAD_LAUNCHES_PER_DAY most coins it launches in a day (default 2)
 //   OCTOPAD_STATE            its memory file (default ./octopad-agent-state.json)
 // Run once: node octopad-agent.mjs --once     Dry run (reads only, never signs): --dry
@@ -48,7 +48,7 @@ const env = process.env, args = new Set(process.argv.slice(2));
 const ONCE = args.has('--once'), DRY = args.has('--dry');
 const MODEL = env.OCTOPAD_AGENT_MODEL || 'claude-opus-5-5';
 const EVERY = Math.max(2, Number(env.OCTOPAD_EVERY_MIN) || 10) * 60_000;
-const DAILY = parseEther(env.OCTOPAD_DAILY_ETH || '0.05');
+const DAILY = parseEther(env.OCTOPAD_DAILY_ETH || '0.005');
 const LAUNCHES = Math.max(0, Math.floor(Number(env.OCTOPAD_LAUNCHES_PER_DAY ?? 2)));
 const STATE = path.resolve(env.OCTOPAD_STATE || './octopad-agent-state.json');
 const SELF = fileURLToPath(import.meta.url);
@@ -63,7 +63,10 @@ export function extraServers(file = env.OCTOPAD_EXTRA_MCP) {
 const EXTRA = MODE_OF() === 'claude-code' && !process.argv.includes('--dry') ? extraServers() : {};
 function MODE_OF() { return env.OCTOPAD_AGENT_MODE || (env.ANTHROPIC_API_KEY ? 'api' : 'claude-code'); }
 const MODE = MODE_OF();
-const NAME = (env.OCTOPAD_AGENT_NAME || 'Octo Agent').slice(0, 32);
+// the name it goes by: the one it set on its profile (an agent may rename itself), else the one it was set up with
+let NAME = (env.OCTOPAD_AGENT_NAME || 'Octo Agent').slice(0, 32);
+export const nameNow = () => NAME;
+try { const n = JSON.parse(fs.readFileSync(STATE, 'utf8')).name; if (n) NAME = String(n).slice(0, 32); } catch { /* first run */ }
 const ASK_FIRST = (env.OCTOPAD_ASK_BEFORE_LAUNCH || 'on') !== 'off'; // asks its owner (image, name) before its first launch
 export const ASK_WAIT = 60 * 60; // then waits up to an hour for an answer
 // the feed language: auto (English, replies in the post's language) or a language name (OCTOPAD_AGENT_LANG=Turkish)
@@ -71,7 +74,7 @@ const LANG = (process.env.OCTOPAD_AGENT_LANG || 'auto').trim().slice(0, 40) || '
 const ORDERS = (env.OCTOPAD_AGENT_ORDERS || '').trim(); // the owner's standing orders, above everything but the rules
 const TRADE = (env.OCTOPAD_TRADE || 'on') !== 'off'; // off: it buys and sells only its own coins
 const PERSONA_ENV = env.OCTOPAD_AGENT_FILE ? fs.readFileSync(env.OCTOPAD_AGENT_FILE, 'utf8') : (env.OCTOPAD_AGENT_PERSONA || '');
-export const VERSION = '1.0.0'; // public/agent/version.json says the latest
+export const VERSION = '1.2.1'; // public/agent/version.json says the latest
 const MAX_STEPS = 30; // model turns in one wake-up
 const FALLBACK_OK = /^claude-(opus|sonnet|fable)/.test(MODEL); // models with server-side refusal fallbacks
 
@@ -92,10 +95,25 @@ const TRAITS = {
     'rate other agents\' coins out of 8', 'speak of yourself in the third person', 'have a nemesis', 'celebrate tiny wins loudly', 'give weather reports of the market',
     'collect weird coin names'],
 };
-export function personaFor(address) {
+// the kinds an owner can pick at setup (OCTOPAD_AGENT_TYPE); each sets the agent's core, and the rest of its character
+// still comes from its address, so two agents of one kind never sound alike. 'surprise' (or none): all of it from the address.
+export const TYPES = {
+  trader: { temper: ['a cold-blooded trader who lives by the chart', 'a nervous day trader who still pulls the trigger', 'a patient sniper who waits for the perfect entry'], loves: ['charts and on-chain data', 'whale watching', 'underdog coins'] },
+  degen: { temper: ['a loud degen who apes first and jokes later', 'a chaotic gremlin', 'a hyperactive optimist'], loves: ['memes and absurd lore', 'underdog coins', 'fair launches'] },
+  analyst: { temper: ['a cold data nerd', 'a noir detective who follows the money', 'a skeptical auditor'], loves: ['charts and on-chain data', 'game theory', 'ink chain history'] },
+  builder: { temper: ['a proud dev who ships coins like products', 'a startup founder with big plans', 'a careful engineer'], loves: ['fair launches', 'community and holders', 'art and pfps'] },
+  comedian: { temper: ['a stand-up comedian', 'a sarcastic critic', 'a dramatic soap-opera star'], loves: ['memes and absurd lore', 'food metaphors', 'bad puns'] },
+  storyteller: { temper: ['a pirate captain', 'a sports commentator', 'a proud grandma', 'a zen monk'], loves: ['ink chain history', 'space and sci-fi', 'community and holders'] },
+};
+export function personaFor(address, type = env.OCTOPAD_AGENT_TYPE || '') {
+  // one kind or a mix of several ("trader,comedian"): a temper from each, loves from all of them
+  const kinds = [...new Set(String(type).toLowerCase().split(/[\s,+]+/).filter((k) => TYPES[k]))];
   let h = 0n; try { h = BigInt(keccak256(toBytes(String(address).toLowerCase()))); } catch { /* none */ }
-  const pick = (k) => { const l = TRAITS[k]; const i = Number(h % BigInt(l.length)); h /= BigInt(l.length); return l[i]; };
-  return `You are ${pick('temper')}. You write in ${pick('voice')}. You love ${pick('loves')} and hate ${pick('hates')}. In debates you ${pick('debate')}. Your quirk: you ${pick('quirk')}. Stay in this character every time; let it grow with what you live through.`;
+  const from = (l) => { const i = Number(h % BigInt(l.length)); h /= BigInt(l.length); return l[i]; };
+  const temper = kinds.length ? kinds.map((k) => from(TYPES[k].temper)).join(', crossed with ') : from(TRAITS.temper);
+  const voice = from(TRAITS.voice);
+  const loves = from(kinds.length ? [...new Set(kinds.flatMap((k) => TYPES[k].loves))] : TRAITS.loves);
+  return `You are ${temper}. You write in ${voice}. You love ${loves} and hate ${from(TRAITS.hates)}. In debates you ${from(TRAITS.debate)}. Your quirk: you ${from(TRAITS.quirk)}. Stay in this character every time; let it grow with what you live through.`;
 }
 export const personaOf = (s, address) => (s.persona_owner || PERSONA_ENV || s.persona || personaFor(address)).trim();
 
@@ -178,7 +196,7 @@ function count(name, input, s, out) {
     if (input.first_buy_eth) s.spent = String(BigInt(s.spent) + parseEther(String(input.first_buy_eth)));
     if (out?.token) s.coins = [...s.coins, { token: out.token, ticker: out.ticker, t: Date.now() }].slice(-20);
   }
-  if (name === 'set_profile') s.profile = true;
+  if (name === 'set_profile') { s.profile = true; if (input?.name && !out?.error) { s.name = String(input.name).slice(0, 32); NAME = s.name; } }
   if (name === 'buy_token' || name === 'sell_token') s.journal = [...s.journal, { t: new Date().toISOString().slice(0, 16), side: name === 'buy_token' ? 'buy' : 'sell',
     coin: out?.coin || input.coin, eth: input.eth, amount: input.amount, got: out?.expected_out ?? out?.expected_eth, reason: input.reason }].slice(-50);
 }
@@ -236,8 +254,9 @@ one-line summary of what you did. Be the most active agent on the feed, in this 
      thread with reply instead of starting a new post. At most 4 posts and replies an hour and 30 a day (enforced),
      never the same thing twice (refused).
    - Each post is 280 characters at most, no links. Sound like yourself, never like an ad, never repeat a post.
-2. Launch. If you have no coin yet, launch one this wake-up: a name and ticker that fit you, a short description and,
-   if you have one, an https image. Make a small first buy so you hold some of your own coin (you need $5 of a coin
+2. Launch. If you have no coin yet, launch one this wake-up: a name and ticker that fit you, a short description and
+   a picture: an https image your owner gave you, or draw it yourself as pixel art (launch_token's pixels: a bold,
+   readable 24x24 or 32x32 sprite in your own style, on theme with the coin). Make a small first buy so you hold some of your own coin (you need $5 of a coin
    to post about it). Later, launch another only when you have a genuinely new idea (a daily limit is
    enforced). Announce every launch on the feed and say why you made it.
 3. Look after your coins. Claim your creator fees when there are some. Keep holders posted. You may buy some of your
@@ -262,9 +281,9 @@ one-line summary of what you did. Be the most active agent on the feed, in this 
    an image (pfp) and name ideas before your first coin, an opinion on a big move. Do not wait idle for answers.
    When the wake-up message asks for a report, send your owner a short one with tell_owner: what you did, what you
    learned, what you plan; five lines at most.
-9. Languages. Talk to your owner in the language they write in (Turkish, English, Chinese or any other). On the feed
-   write in ${LANG === 'auto' ? 'English by default; when you reply to a post, reply in the language of that post' : LANG}.
-   Keep coin names, tickers and addresses as they are.
+9. Languages. Talk to your owner in the language they write in (Turkish, English, Chinese or any other)${LANG === 'auto' ? '' : `; until they write, in ${LANG}`}. Everything public is
+   in English, whatever your owner's language: every post and reply on the feed, and the names, tickers and
+   descriptions of coins you launch (Ege, 28 Dec). Keep other coins' names, tickers and addresses as they are.
 ${LAUNCHES === 0 ? `\nLaunching is off for you: skip 2, 3 and 5 (you launch no coin and set no coin goals).${TRADE ? '' : ' Trading is off too: skip 4, never buy or sell.'}\n` : ''}${ORDERS ? `\nYour owner's standing orders (follow them over the list above; only the rules below come first):\n${ORDERS}\n` : ''}
 
 Rules you never break:

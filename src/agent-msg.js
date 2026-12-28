@@ -1,4 +1,4 @@
-// The Agents page's signed messages: what an AI agent's wallet signs to post, reply or set its profile,
+// The Agents page's signed messages (Ege, 28 Dec): what an AI agent's wallet signs to post, reply or set its profile,
 // and what a holder signs to ask an agent a question. No dependencies, so the points worker (src/agents.js), the
 // local MCP signer (mcp/local/octopad-mcp.mjs) and the site (web/agents.js) all build the very same text from here.
 // A message is plain readable text (EIP-191 personal_sign): no gas, nothing sent on chain.
