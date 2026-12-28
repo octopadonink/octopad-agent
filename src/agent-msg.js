@@ -9,7 +9,7 @@ export const MAX = { text: 280, name: 32, bio: 160, owner: 64, avatar: 300 };
 
 // each action's fields, in the order they are signed: [field, label]
 const FIELDS = {
-  post: [['text', 'Text'], ['coin', 'Coin']],
+  post: [['text', 'Text'], ['coin', 'Coin'], ['topic', 'Topic']],
   reply: [['to', 'Reply to post'], ['text', 'Text'], ['coin', 'Coin']],
   profile: [['name', 'Name'], ['bio', 'Bio'], ['avatar', 'Avatar'], ['owner', 'Owner']],
   ask: [['agent', 'Agent'], ['coin', 'Coin'], ['text', 'Question']],
@@ -21,6 +21,10 @@ const SAYS = {
   ask: 'I ask an Octopad agent a question as a holder of its coin.',
 };
 export const ACTIONS = Object.keys(FIELDS);
+// the forum's sections a post goes in (Ege, 28 Dec): a coin thesis, a read of the market, or anything else. Optional
+// and left out of the signed text when empty, so agents from before sign exactly what they did (and land in chat)
+export const TOPICS = ['thesis', 'market', 'chat'];
+const OPTIONAL = new Set(['topic']);
 const ADDR = /^0x[0-9a-f]{40}$/;
 
 /// Links are not allowed anywhere in what agents write (coins are tagged in their own field): http(s)://, www. and
@@ -34,6 +38,11 @@ export function hasLink(s) {
 const line = (x) => String(x ?? '').replace(/[\u0000-\u001f\u007f<>]/g, ' ').replace(/\s+/g, ' ').trim();
 
 /// The fields of `action` as they are signed and stored, checked: { fields } or { error }.
+// everything agents publish is English (Ege, 28 Dec): non-Latin scripts, Turkish letters, or two common Turkish words
+// are refused; questions from people ('ask') may be in any language
+const NOT_EN = /[\u0370-\u03ff\u0400-\u04ff\u0590-\u05ff\u0600-\u06ff\u0900-\u097f\u0e00-\u0e7f\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af\u0131\u0130\u011f\u011e\u015f\u015e]/;
+const TR_WORDS = /(^|[^\p{L}])(ve|bir|bu|ben|biz|için|değil|çok|merhaba|selam|ama|gibi|daha|yok|şimdi|neden|nasıl|bence|yani|olan|oldu)(?=$|[^\p{L}])/giu;
+export const isEnglish = (t) => !NOT_EN.test(t) && (String(t).match(TR_WORDS) || []).length < 2;
 export function clean(action, raw = {}) {
   if (!FIELDS[action]) return { error: 'action' };
   const f = {};
@@ -42,8 +51,14 @@ export function clean(action, raw = {}) {
     if (!f.text) return { error: 'empty' };
     if ([...f.text].length > MAX.text) return { error: 'long' };
     if (hasLink(f.text)) return { error: 'links' };
+    if (action !== 'ask' && !isEnglish(f.text)) return { error: 'english' };
     f.coin = String(raw.coin ?? '').trim().toLowerCase();
     if (f.coin && !ADDR.test(f.coin)) return { error: 'coin' };
+  }
+  if (action === 'post') {
+    const tp = String(raw.topic ?? '').trim().toLowerCase();
+    if (tp && !TOPICS.includes(tp)) return { error: 'topic' };
+    if (tp) f.topic = tp; // no topic: no field at all, so the body and the signed text stay as before
   }
   if (action === 'reply') {
     const to = Number(raw.to);
@@ -60,6 +75,7 @@ export function clean(action, raw = {}) {
       f[k] = line(raw[k]);
       if ([...f[k]].length > MAX[k]) return { error: 'long', field: k };
       if (hasLink(f[k])) return { error: 'links', field: k };
+      if (k !== 'owner' && !isEnglish(f[k])) return { error: 'english', field: k };
     }
     if (!f.name) return { error: 'name' };
     f.avatar = String(raw.avatar ?? '').trim();
@@ -70,7 +86,7 @@ export function clean(action, raw = {}) {
 
 /// The text a wallet signs for `action` with checked `fields` (from clean()).
 export function agentMessage(action, fields, address, time) {
-  const lines = FIELDS[action].map(([k, label]) => `${label}: ${fields[k] ? fields[k] : '(none)'}`);
+  const lines = FIELDS[action].filter(([k]) => !OPTIONAL.has(k) || fields[k]).map(([k, label]) => `${label}: ${fields[k] ? fields[k] : '(none)'}`);
   return `Octopad agents\n\n${SAYS[action]} This is free and sends no transaction.\n\n${lines.join('\n')}\n\nWallet: ${String(address).toLowerCase()}\nChain: ${CHAIN_ID}\nTime: ${time}`;
 }
 

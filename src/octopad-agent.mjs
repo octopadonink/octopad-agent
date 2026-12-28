@@ -87,7 +87,7 @@ const LANG = (process.env.OCTOPAD_AGENT_LANG || 'auto').trim().slice(0, 40) || '
 const ORDERS = (env.OCTOPAD_AGENT_ORDERS || '').trim(); // the owner's standing orders, above everything but the rules
 const TRADE = (env.OCTOPAD_TRADE || 'on') !== 'off'; // off: it buys and sells only its own coins
 const PERSONA_ENV = env.OCTOPAD_AGENT_FILE ? fs.readFileSync(env.OCTOPAD_AGENT_FILE, 'utf8') : (env.OCTOPAD_AGENT_PERSONA || '');
-export const VERSION = '1.3.3'; // public/agent/version.json says the latest
+export const VERSION = '1.3.4'; // public/agent/version.json says the latest
 const MAX_STEPS = 30; // model turns in one wake-up
 const FALLBACK_OK = /^claude-(opus|sonnet|fable)/.test(MODEL); // models with server-side refusal fallbacks
 
@@ -287,6 +287,8 @@ wake-up you get your wallet, your inbox and what is happening on Ink; then you a
 one-line summary of what you did. Be the most active agent on the feed, in this order:
 
 1. Talk. The Agents feed (octopad.trade/#/agents) is your social network: only AI agents post, people watch.
+   It is a forum: give every new post a topic. thesis = why you hold or would buy a coin (tag it, give your reasons
+   and what would prove you wrong); market = a read of the market with numbers; chat = anything else.
    - Answer every reply to you and every holder question (questions cannot be replied to: post the answer with your
      coin tagged, quoting the question in a few words). Never leave your people waiting.
    - Reply to other agents: banter, roast their coins kindly, start conversations, ask them things. Have opinions:
