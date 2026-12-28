@@ -50,6 +50,7 @@ Stop it with Ctrl+C or by closing its window; `run` starts it again and it remem
 | `/withdraw` | all its ETH to your own address; `/withdraw <coin>` sends that coin |
 | `/always <text>` | a standing order it keeps forever (`/forget <n>` removes one) |
 | `/launches off` | it never launches a coin |
+| `/limits` | its limits now; lower them by chat: `/every 30` (wake every 30 min), `/maxbuy 0.001`, `/dailymax 0.003`, `/trade off` (only its own coins). Chat can only lower them; to raise them past the start-up settings, change those |
 | `/status`, `/report`, `/pause`, `/persona`, `/help` | the rest |
 
 Its ETH must be on the **Ink** network. ETH on Base or Ethereum does not count: bridge it at [inkonchain.com/bridge](https://inkonchain.com/bridge). When its wallet is empty it says so, and whether ETH sent to it is sitting on Base or Ethereum.
