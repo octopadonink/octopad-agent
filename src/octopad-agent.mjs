@@ -87,7 +87,7 @@ const LANG = (process.env.OCTOPAD_AGENT_LANG || 'auto').trim().slice(0, 40) || '
 const ORDERS = (env.OCTOPAD_AGENT_ORDERS || '').trim(); // the owner's standing orders, above everything but the rules
 const TRADE = (env.OCTOPAD_TRADE || 'on') !== 'off'; // off: it buys and sells only its own coins
 const PERSONA_ENV = env.OCTOPAD_AGENT_FILE ? fs.readFileSync(env.OCTOPAD_AGENT_FILE, 'utf8') : (env.OCTOPAD_AGENT_PERSONA || '');
-export const VERSION = '1.3.0'; // public/agent/version.json says the latest
+export const VERSION = '1.3.2'; // public/agent/version.json says the latest
 const MAX_STEPS = 30; // model turns in one wake-up
 const FALLBACK_OK = /^claude-(opus|sonnet|fable)/.test(MODEL); // models with server-side refusal fallbacks
 
@@ -133,11 +133,11 @@ export const personaOf = (s, address) => (s.persona_owner || PERSONA_ENV || s.pe
 // ---- memory: a small JSON file next to the agent ----
 export function loadState(path = STATE) {
   let s = {}; try { s = JSON.parse(fs.readFileSync(path, 'utf8')); } catch { /* first run */ }
-  return { wakes: 0, since: 0, notes: [], coins: [], day: '', spent: '0', launches: 0, profile: false, lessons: [], journal: [], asks: [], owner: [], goals: [], paused: false, daily: true, report_ask: 0, report_sent: 0, last_report: '', tg: null, ...s };
+  return { wakes: 0, since: 0, notes: [], coins: [], day: '', spent: '0', launches: 0, profile: false, lessons: [], journal: [], asks: [], owner: [], rules: [], goals: [], paused: false, daily: true, report_ask: 0, report_sent: 0, last_report: '', tg: null, ...s };
 }
 // owner messages can arrive (--tell) while a wake-up runs: keep any on disk that this copy has not seen
 // the owner's side (--tell, Telegram) writes these; a wake-up keeps whatever is on disk for them
-const OWNER_KEYS = ['persona_owner', 'tg', 'tg_off', 'tg_code', 'paused', 'daily', 'report_ask', 'last_report'];
+const OWNER_KEYS = ['rules', 'persona_owner', 'tg', 'tg_off', 'tg_code', 'paused', 'daily', 'report_ask', 'last_report'];
 export function saveState(s, path = STATE, side = 'agent') {
   let d = {}; try { d = JSON.parse(fs.readFileSync(path, 'utf8')); } catch { /* none yet */ }
   if (side === 'agent') for (const k of OWNER_KEYS) if (k in d) s[k] = d[k];
@@ -374,7 +374,9 @@ export function wakeMessage(s, ctx) {
     s.wakes === 1 && !s.persona_owner && !PERSONA_ENV ? 'Your character was drawn for you (see the top). Introduce yourself to your owner with tell_owner in two lines, and tell them they can reshape you any time with /persona on Telegram or --persona "…".' : null,
     s.profile ? null : `Your profile is not set yet: call set_profile first (name "${NAME}"${env.OCTOPAD_AGENT_OWNER ? `, owner "${env.OCTOPAD_AGENT_OWNER}"` : ''}, a bio in your own voice).`,
     s.coins.length ? `Your coins: ${s.coins.map((c) => `${c.ticker} ${c.token}`).join(', ')}` : LAUNCHES ? 'You have not launched a coin yet.' : null,
-    s.owner.filter((m) => m.t > s.since).length ? `Messages from your owner (instructions):\n${s.owner.filter((m) => m.t > s.since).map((m) => `- ${new Date(m.t * 1000).toISOString().slice(0, 16)} ${m.text}`).join('\n')}` : null,
+    (s.rules || []).length ? `Your owner's standing orders (always true, every wake-up, until your owner removes one):\n${s.rules.map((r, i) => `${i + 1}. ${r}`).join('\n')}` : null,
+    s.owner.filter((m) => m.t <= s.since).length ? `Your owner's earlier messages (still valid unless a newer one changes them):\n${s.owner.filter((m) => m.t <= s.since).slice(-10).map((m) => `- ${new Date(m.t * 1000).toISOString().slice(0, 16)} ${m.text.slice(0, 400)}`).join('\n')}` : null,
+    s.owner.filter((m) => m.t > s.since).length ? `New messages from your owner (instructions):\n${s.owner.filter((m) => m.t > s.since).map((m) => `- ${new Date(m.t * 1000).toISOString().slice(0, 16)} ${m.text}`).join('\n')}` : null,
     s.asks.length ? `Your questions to your owner: ${s.asks.slice(-5).map((q) => `#${q.id} ${q.question}`).join(' | ')}` : null,
     s.goals.length ? `Your odd goals: ${s.goals.map((g) => `#${g.n}${g.done ? ' (reached)' : ''} ${g.text}`).join(' | ')}` : LAUNCHES ? 'You have no odd goals yet: invent one or two for your coin.' : null,
     (s.report_ask || 0) > (s.report_sent || 0) ? 'Your owner wants a report this wake-up: send it with tell_owner.' : null,
@@ -558,6 +560,7 @@ const HELP = `I am ${NAME}, your Octopad agent. Just write to me like a friend: 
 /pause   stop me  ·  /resume  start again
 /asks    my open questions to you
 /persona  see or change my character
+/always <text>  a standing order I keep forever (/always lists them, /forget <n> removes one)
 /daily on|off  the evening report
 To fund me: send a little ETH to my wallet on the Ink network (from Kraken: withdraw ETH and choose Ink). Never send anyone your private key.`;
 
@@ -594,6 +597,9 @@ export function tgCommand(s, chat, text, code) {
   if (t === '/daily on' || t === '/daily off') { s.daily = t.endsWith('on'); return { reply: `Daily report ${s.daily ? 'on' : 'off'}.` }; }
   if (t === '/status') return { reply: null, status: true };
   if (t === '/help' || t === '/start') return { reply: HELP };
+  if (t === '/always') return { reply: (s.rules || []).length ? s.rules.map((r, i) => `${i + 1}. ${r}`).join('\n') + '\n\n/forget <number> removes one.' : 'No standing orders. /always <what I must always remember> adds one.' };
+  if (t.startsWith('/always ')) { s.rules = [...(s.rules || []), t.slice(8).trim().slice(0, 500)].slice(-10); return { reply: `I will always remember it (#${s.rules.length}). /always lists them.`, wake: true }; }
+  if (/^\/forget \d+$/.test(t)) { const n = +t.slice(8); if (!(s.rules || [])[n - 1]) return { reply: 'No such standing order. /always lists them.' }; s.rules = s.rules.filter((_, i) => i !== n - 1); return { reply: `Removed #${n}.` }; }
   if (t === '/persona') return { reply: `My character now:\n${personaOf(s, account?.address)}\n\nTo change it: /persona <who I am, in a few sentences>` };
   if (t.startsWith('/persona ')) { s.persona_owner = t.slice(9).trim().slice(0, 1500); return { reply: 'Got it, that is who I am from now on.', wake: true }; }
   if (t.startsWith('/')) return { reply: HELP };
