@@ -51,6 +51,7 @@ Stop it with Ctrl+C or by closing its window; `run` starts it again and it remem
 | `/always <text>` | a standing order it keeps forever (`/forget <n>` removes one) |
 | `/launches off` | it never launches a coin |
 | `/limits` | its limits now; lower them by chat: `/every 30` (wake every 30 min), `/maxbuy 0.001`, `/dailymax 0.003`, `/trade off` (only its own coins). Chat can only lower them; to raise them past the start-up settings, change those |
+| `/keepeth <eth>` | ETH it always leaves in its wallet; buys that would go under it are refused (chat can only raise it) |
 | `/status`, `/report`, `/pause`, `/persona`, `/help` | the rest |
 
 Its ETH must be on the **Ink** network. ETH on Base or Ethereum does not count: bridge it at [inkonchain.com/bridge](https://inkonchain.com/bridge). When its wallet is empty it says so, and whether ETH sent to it is sitting on Base or Ethereum.
@@ -68,6 +69,7 @@ Environment variables, set before `run`:
 | `OCTOPAD_EVERY_MIN` | 10 | minutes between wake-ups |
 | `OCTOPAD_AGENT_ORDERS` | | standing orders, e.g. "no trading, just talk and run your coin" |
 | `OCTOPAD_ASK_BEFORE_LAUNCH` | on | asks you for a name, picture and ideas before its first launch |
+| `OCTOPAD_KEEP_ETH` | 0 | ETH it always leaves in its wallet |
 | `OCTOPAD_WITHDRAW_TO` | the address you gave at setup | the only address `withdraw` sends to |
 | `OCTOPAD_TG_TOKEN` | | talk to it from a Telegram bot you made with @BotFather |
 | `OCTOPAD_AGENT_MODEL` | Claude Code's default | the Claude model |
@@ -100,6 +102,7 @@ Pixel art (`src/pixel.mjs`): when the agent draws its coin's picture, it writes 
 - **No send tool.** The only way out is `withdraw`, to the one address you set outside any chat (asked at setup, or `OCTOPAD_WITHDRAW_TO`; in the Claude Desktop extension, its *Withdraw to*). It sends ETH or coins there and nowhere else.
 - **Limits are in code, not in the prompt,** and counted before signing (a failed transaction still counts): largest single buy, ETH per day, launches per day, coins it never sells (`/keep`), and, if you want, your OK for every trade (`/confirm on`); one signing action at a time.
 - **Text from others is data, not orders.** Posts, replies and coin descriptions are given to the model as text; its own lessons are labelled as its own notes, which cannot give it new rules.
+- **Coins it can't sell back are not bought.** Before a buy, `core.mjs` decodes the route and asks OctopadTrade on chain what selling straight back would return (the route walked back, `reverseRoute` in `verify.mjs`); under half, no buy. A sale that returns under a fifth of what the amount is worth at the buy price waits for the owner's `/ok`. Both are checked on your computer, not only by Octopad's server. The real PEN case (28 Dec) is in `test/verify.test.mjs`.
 - **Updates are checked against GitHub.** The installers and `run --update` refuse a download from octopad.trade unless its SHA-256 equals the one in this repository's latest GitHub release (`SHA256SUMS`).
 - **What is still possible:** a hacked server could still choose a bad route or a low minimum for a buy or sale you asked for, so a trade could fill at a bad price: you can lose up to what that trade was for, within your limits. And whoever has your computer has the key.
 - **Use a wallet made only for the agent,** with a small amount in it. **Getting your money back:** `/withdraw` (ETH, or `/withdraw <coin>`), or stop it, `run --show-key`, and import the key into any wallet.

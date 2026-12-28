@@ -62,3 +62,40 @@ test('launches and claims: only Octopad pair contracts, the exact fee plus first
   refused(() => V.checkClaim([tx(HOOK, claim, 1n)], { hooks }));
   refused(() => V.checkClaim([tx(HOOK, launch(0n))], { hooks }));
 });
+
+// PEN, 28 Dec 2026: an agent bought 11,331 PEN for 0.0003 ETH and sold them for ~0.00000006 ETH: the pool's hook kept
+// 99.99% of every sale, and the sale's minimum came from a quote that already said ~0. These are the real transactions.
+const PEN = '0x9d0b47e055b9d4d66997e62ffc4338493e2825ff';
+const PEN_BUY = { chainId: 57073, to: V.TRADE, value: '300000000000000', data: '0x214a508b00000000000000000000000000000000000000000000000000000000000000800000000000000000000000009d0b47e055b9d4d66997e62ffc4338493e2825ff0000000000000000000000000000000000000000000002298ed292bc11638f9b000000000000000000000000000000000000000000000000000000006b326572000000000000000000000000000000000000000000000000000000000000000100000000000000000000000000000000000000000000000000000000000000000000000000000000000000009d0b47e055b9d4d66997e62ffc4338493e2825ff0000000000000000000000001a927024eb1499af13959f98682a132de71b014400000000000000000000000000000000000000000000000000000000000000640000000000000000000000000000000000000000000000000000000000000001' };
+const PEN_SELL = { chainId: 57073, to: V.TRADE, value: '0', data: '0x38e9b87a00000000000000000000000000000000000000000000000000000000000000a00000000000000000000000009d0b47e055b9d4d66997e62ffc4338493e2825ff000000000000000000000000000000000000000000000266499ec97d1d055cc60000000000000000000000000000000000000000000000000000000b8bf25c59000000000000000000000000000000000000000000000000000000006b326cf60000000000000000000000000000000000000000000000000000000000000001000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001a927024eb1499af13959f98682a132de71b014400000000000000000000000000000000000000000000000000000000000000640000000000000000000000000000000000000000000000000000000000000001' };
+const strip = (r) => r.map((h) => ({ kind: Number(h.kind), tokenOut: h.tokenOut.toLowerCase(), via: h.via.toLowerCase(), fee: Number(h.fee), tickSpacing: Number(h.tickSpacing) }));
+
+test('PEN: the real buy and sale decode, and each route is the other one walked back', () => {
+  const b = V.tradeArgs(PEN_BUY), s = V.tradeArgs(PEN_SELL);
+  assert.equal(b.coin.toLowerCase(), PEN); assert.equal(s.coin.toLowerCase(), PEN);
+  assert.equal(s.amount, 11331605760207948700870n);
+  assert.ok(s.minOut < parseEther('0.000001')); // the old check passed it: only "over 0"
+  assert.equal(V.checkSell([PEN_SELL], { coin: PEN }), s.amount);
+  assert.deepEqual(strip(V.reverseRoute(b.route, ZERO)), strip(s.route));
+  assert.deepEqual(strip(V.reverseRoute(s.route, PEN)), strip(b.route));
+});
+
+test('PEN: the quote checks stop the buy and hold the sale', () => {
+  const paid = parseEther('0.0003'), got = 11331605760207948700870n, back = 62302206826n - 311511034n; // what the sale paid, fee off
+  assert.equal(V.roundTripLow(paid, back), true); // selling straight back: 0.00002% of the ETH
+  const worth = V.saleWorth(got, paid, got); // at the buy price, all of it is worth what was paid
+  assert.equal(worth, paid);
+  assert.equal(V.saleLow(back, worth), true);
+  // a normal coin: 92% back, a sale at 80% of its worth: neither is stopped
+  assert.equal(V.roundTripLow(paid, paid * 92n / 100n), false);
+  assert.equal(V.saleLow(worth * 80n / 100n, worth), false);
+  assert.equal(V.saleLow(1n, 0n), false); // no price to compare: not held
+});
+
+test('routes through WETH and USDC walk back the same pools', () => {
+  const USDC = '0x5555555555555555555555555555555555555555', POOL = '0x7777777777777777777777777777777777777777';
+  const buy = [{ kind: 4, tokenOut: V.WETH, via: ZERO, fee: 0, tickSpacing: 0 }, { kind: 0, tokenOut: USDC, via: POOL, fee: 8388608, tickSpacing: 1 }, { kind: 1, tokenOut: COIN, via: HOOK, fee: 0, tickSpacing: 60 }];
+  const sell = V.reverseRoute(buy, ZERO);
+  assert.deepEqual(sell.map((h) => [h.kind, h.tokenOut]), [[1, USDC], [0, V.WETH], [5, ZERO]]);
+  assert.deepEqual(strip(V.reverseRoute(sell, COIN)), strip(buy));
+});

@@ -30,6 +30,29 @@ export const PAD_ABI = parseAbi([
   'struct Stock { address hook; address token; uint96 minRaise; uint96 maxRaise; uint128 priceUsd; uint128 claimAmount; string symbol; string name; bool active; bool mock; }',
   'function stocks() view returns (Stock[])', 'function launchFee() view returns (uint256)',
 ]);
+export const QUOTE_ABI = parseAbi([
+  'struct HopT { uint8 kind; address tokenOut; address via; uint24 fee; int24 tickSpacing; }',
+  'function quote(HopT[] route, address tokenIn, uint256 amountIn, address tokenOut) returns (uint256)',
+]);
+/// The other direction of an OctopadTrade route (ETH to coin, or coin to ETH): the same pools, walked back. Used on this
+/// computer to quote a sale before a buy, and a buy before a sale, without asking Octopad's server for the route.
+export function reverseRoute(route, tokenIn) {
+  const ins = [tokenIn, ...route.map((h) => h.tokenOut)];
+  return route.map((h, i) => ({ ...h, kind: h.kind === 4 ? 5 : h.kind === 5 ? 4 : h.kind, tokenOut: ins[i] === ZERO && h.kind === 4 ? ZERO : ins[i] })).reverse()
+    .map((h) => (h.kind === 4 ? { ...h, tokenOut: WETH } : h));
+}
+/// a decoded OctopadTrade buy or sale: { route, coin, amount, minOut }; null for any other call
+export function tradeArgs(t) {
+  if (!eq(t?.to, TRADE)) return null;
+  const d = decode(TRADE_ABI, t); if (!d) return null;
+  return d.functionName === 'buy' ? { route: d.args[0], coin: d.args[1], minOut: d.args[2] } : { route: d.args[0], coin: d.args[1], amount: d.args[2], minOut: d.args[3] };
+}
+/// The two checks on quotes, kept pure so the tests can replay real cases (PEN, 28 Dec). A buy is refused when selling
+/// straight back returns under half of the ETH; a sale waits for the owner when it returns under a fifth of what the
+/// amount is worth at the buy price (probeIn ETH buys probeOut coins).
+export const roundTripLow = (eth, back) => back * 2n < eth;
+export function saleWorth(amount, probeIn, probeOut) { return probeOut > 0n ? amount * probeIn / probeOut : 0n; }
+export const saleLow = (out, worth) => worth > 0n && out * 5n < worth;
 const APPROVE = parseAbi(['function approve(address spender, uint256 amount) returns (bool)']);
 
 const eq = (a, b) => String(a).toLowerCase() === String(b).toLowerCase();

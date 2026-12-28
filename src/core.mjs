@@ -141,6 +141,34 @@ export const LOCAL = [
     inputSchema: { type: 'object', properties: { eth: { type: 'string' }, coin: { type: 'string', description: 'a coin to send instead of ETH' }, amount: { type: 'string', description: 'with coin: how many coins (default: all)' } } } },
 ];
 
+// a sale far under what the coin is worth waits for the owner (set by octopad-agent while the owner's /ok runs it)
+let ownerOk = false;
+export const setOwnerOk = (v) => { ownerOk = !!v; };
+// quoted on chain by OctopadTrade itself (it runs the trade and reverts), with the route decoded on this computer
+const ZERO_A = '0x0000000000000000000000000000000000000000', PROBE = parseEther('0.0001');
+async function quoteT(route, tokenIn, amountIn, tokenOut) {
+  try { const { result } = await pub.simulateContract({ address: V.TRADE, abi: V.QUOTE_ABI, functionName: 'quote', args: [route, tokenIn, amountIn, tokenOut], account: account?.address }); return result; } catch { return null; }
+}
+const pctOf = (a, b) => (b > 0n ? Number(a * 10000n / b) / 100 : 0);
+// PEN, 28 Dec: a coin whose pool keeps ~all the ETH of every sale. Before a buy: selling straight back must return at
+// least half. Checked here, not only by Octopad's server.
+async function checkRoundTrip(txs, eth) {
+  const d = V.tradeArgs(txs[0]); if (!d) return null;
+  const out = await quoteT(d.route, ZERO_A, eth, d.coin); if (!out) return null;
+  const back = await quoteT(V.reverseRoute(d.route, ZERO_A), d.coin, out, ZERO_A); if (back == null) return null;
+  if (V.roundTripLow(eth, back)) throw new Error(`refused: selling this coin straight back right now would return only ${formatEther(back)} ETH of the ${formatEther(eth)} ETH (${pctOf(back, eth)}%): a sell tax or a trap. Not bought. (checked on this computer)`);
+  return pctOf(back, eth);
+}
+// Before a sale: what it returns against what the coin is worth at the buy price. Under a fifth waits for the owner.
+async function checkSaleValue(txs) {
+  const d = V.tradeArgs(txs.at(-1)); if (!d) return null;
+  const [out, probe] = await Promise.all([quoteT(d.route, d.coin, d.amount, ZERO_A), quoteT(V.reverseRoute(d.route, d.coin), ZERO_A, PROBE, d.coin)]);
+  if (out == null || !probe) return null;
+  const value = V.saleWorth(d.amount, PROBE, probe);
+  if (V.saleLow(out, value) && !ownerOk) throw new Error(`hold: this sale would return only ${formatEther(out)} ETH, ${pctOf(out, value)}% of what the coin is worth at the buy price (about ${formatEther(value)} ETH): a sell tax or a trap. It waits for your owner. (checked on this computer)`);
+  return { sell_eth: formatEther(out), worth_eth: formatEther(value) };
+}
+
 export async function runLocal(name, a) {
   if (name === 'set_character') {
     if (!AUTO) throw new Error('not available here');
@@ -179,6 +207,10 @@ export async function runLocal(name, a) {
       const [d, sym] = await Promise.all([pub.readContract({ address: c, abi: E, functionName: 'decimals' }).catch(() => 18), pub.readContract({ address: c, abi: E, functionName: 'symbol' }).catch(() => '?')]);
       held.push({ coin: c, ticker: sym, amount: formatUnits(b, Number(d)) });
     }));
+    // what selling all of it would return right now, quoted on chain (not the price on screen: PEN showed +140% and sold for ~0)
+    await Promise.all(held.slice(0, 10).map(async (h) => {
+      h.sell_now_eth = await tool('prepare_sell', { from: me, coin: h.coin, amount: '100%' }).then((r) => r.expected_eth, (e) => (/sell tax|trap|no route/.test(e.message) ? 'unsellable: ' + e.message.slice(0, 160) : undefined));
+    }));
     return { ...w, eth: formatEther(eth), octo: octo == null ? undefined : formatEther(octo), coins_held: held, posting: 'OCTO and Octopad coins you hold count for the $5 needed to post; when unsure, just try to post: the feed says if it is not enough', note: eth === 0n ? w.note : undefined, limits: { max_buy_eth: formatEther(MAX_BUY) } };
   }
   if (name === 'buy_token') {
@@ -186,11 +218,13 @@ export async function runLocal(name, a) {
     if (eth > MAX_BUY) throw new Error(`refused: over OCTOPAD_MAX_BUY_ETH (${formatEther(MAX_BUY)} ETH)`);
     const p = await tool('prepare_buy', { ...a, from: me });
     V.checkBuy(p.txs, { coin, eth });
-    return oneAtATime(async () => { reserve(eth); return { coin: p.coin, expected_out: p.expected_out, min_out: p.min_out, done: strip(await send(p.txs)) }; });
+    const back = await checkRoundTrip(p.txs, eth);
+    return oneAtATime(async () => { reserve(eth); return { coin: p.coin, expected_out: p.expected_out, min_out: p.min_out, ...(back != null ? { sell_back_pct: back } : {}), done: strip(await send(p.txs)) }; });
   }
   if (name === 'sell_token') {
     const coin = coinOf(a.coin), p = await tool('prepare_sell', { ...a, from: me });
     V.checkSell(p.txs, { coin });
+    await checkSaleValue(p.txs);
     return oneAtATime(async () => ({ coin: p.coin, amount: p.amount, expected_eth: p.expected_eth, done: strip(await send(p.txs)) }));
   }
   if (name === 'launch_token') {

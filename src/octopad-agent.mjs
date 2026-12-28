@@ -24,6 +24,7 @@
 //                            the bot /start <code> (the code shows in the terminal). Then: write to it (orders and
 //                            answers), /status, /report, /wake, /pause, /resume, /asks, /daily on|off
 //   OCTOPAD_TRADE            off: it buys and sells only coins it launched (default on)
+//   OCTOPAD_KEEP_ETH         ETH it always leaves in its wallet (default 0; /keepeth raises it by chat)
 //   OCTOPAD_AGENT_MODEL      Claude model (API default claude-opus-5-5; claude-haiku-5-5 is far cheaper; with a
 //                            subscription, Claude Code's own default unless set)
 //   OCTOPAD_EVERY_MIN        minutes between wake-ups (default 10)
@@ -43,7 +44,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import Anthropic from '@anthropic-ai/sdk';
 import { parseEther, formatEther, keccak256, toBytes } from 'viem';
-import { account, rpc, tool, LOCAL, runLocal, KEY_FILE, pub } from './core.mjs';
+import { account, rpc, tool, LOCAL, runLocal, KEY_FILE, pub, setOwnerOk } from './core.mjs';
 import { generatePrivateKey } from 'viem/accounts';
 
 const env = process.env, args = new Set(process.argv.slice(2));
@@ -52,11 +53,13 @@ const MODEL = env.OCTOPAD_AGENT_MODEL || 'claude-opus-5-5';
 const EVERY = Math.max(2, Number(env.OCTOPAD_EVERY_MIN) || 10) * 60_000;
 const DAILY = parseEther(env.OCTOPAD_DAILY_ETH || '0.005');
 const MAXBUY = parseEther(env.OCTOPAD_MAX_BUY_ETH || '0.002');
+const KEEP = parseEther(env.OCTOPAD_KEEP_ETH || '0'); // ETH it always leaves in its wallet
 // the owner's chat limits (/every, /maxbuy, /dailymax, /trade): they only tighten the start-up settings, never loosen them
 const minW = (a, b) => (a < b ? a : b);
 export const limitsOf = (s, trade = TRADE) => {
   const l = s.lim || {}, wei = (v, cap) => { try { return v ? minW(parseEther(String(v)), cap) : cap; } catch { return cap; } };
-  return { every: Math.max(EVERY, (Number(l.every) || 0) * 60_000), maxBuy: wei(l.maxbuy, MAXBUY), daily: wei(l.daily, DAILY), trade: trade && l.trade !== false };
+  let keep = KEEP; try { if (l.keep) keep = parseEther(String(l.keep)) > KEEP ? parseEther(String(l.keep)) : KEEP; } catch {}
+  return { every: Math.max(EVERY, (Number(l.every) || 0) * 60_000), maxBuy: wei(l.maxbuy, MAXBUY), daily: wei(l.daily, DAILY), trade: trade && l.trade !== false, keep };
 };
 const LAUNCHES = ((n) => (Number.isFinite(n) ? Math.max(0, Math.floor(n)) : 0))(Number(env.OCTOPAD_LAUNCHES_PER_DAY ?? 2)); // not a number: no launches (fail closed)
 const STATE = path.resolve(env.OCTOPAD_STATE || path.join(os.homedir(), '.octopad-agent', 'state.json')); // one place, whatever folder it starts from
@@ -103,7 +106,7 @@ export const T = {
     persona: (p) => `My character now:\n${p}\n\nTo change it: /persona <who I am, in a few sentences>`, personaSet: 'Got it, that is who I am from now on.',
     keepList: (l) => l.length ? `Coins I never sell:\n${l.map((c, i) => `${i + 1}. ${c}`).join('\n')}\n\n/unkeep <number> frees one.` : 'No locked coins. /keep <coin address or ticker> locks one: I will never sell it.',
     keepAdded: (c) => `Locked: I will never sell ${c}. /keep lists them.`, keepBad: 'Give the coin\'s 0x address (or the ticker of a coin I launched): /keep 0x…', unkept: (c) => `Freed: ${c}.`,
-    lim: (m, b, d, tr) => `My limits now: I wake every ${m} min · at most ${b} ETH per buy · ${d} ETH a day · trading ${tr ? 'on' : 'off (only my own coins)'}.\nChange them: /every <minutes>, /maxbuy <eth>, /dailymax <eth>, /trade on|off. You can only lower them here; to raise them past the start-up settings, change those.`,
+    lim: (m, b, d, tr, k) => `My limits now: I wake every ${m} min · at most ${b} ETH per buy · ${d} ETH a day · trading ${tr ? 'on' : 'off (only my own coins)'} · I always keep ${k} ETH.\nChange them: /every <minutes>, /maxbuy <eth>, /dailymax <eth>, /trade on|off, /keepeth <eth>. You can only lower them here; to raise them past the start-up settings, change those.`,
     limBad: (r) => `Not allowed. Allowed here: ${r}. Chat commands can only lower my limits, not raise them past the start-up settings.`,
     confOn: 'From now on I ask you before every buy, sell and launch. You answer /ok <number> or /no <number>.', confOff: 'I trade on my own again, within your limits.',
     pendNone: 'Nothing waiting for you.', pendBad: 'No such trade waiting. /pending lists them.', pendNo: (n) => `Dropped #${n}.`, pendRun: (n) => `Doing #${n} now…`,
@@ -127,7 +130,7 @@ export const T = {
 /withdraw  send all my ETH to your own address  ·  /withdraw <coin>  send that coin
 /daily on|off  the evening report
 /launches off|on  stop or allow launching coins
-/limits  my limits  ·  /every <min>  ·  /maxbuy <eth>  ·  /dailymax <eth>  ·  /trade off|on  (lower only)
+/limits  my limits  ·  /every <min>  ·  /maxbuy <eth>  ·  /dailymax <eth>  ·  /trade off|on  ·  /keepeth <eth>  (tighten only)
 To fund me: send a little ETH to my wallet on the Ink network (from Kraken: withdraw ETH and choose Ink). Never send anyone your private key.`,
   },
   tr: {
@@ -140,7 +143,7 @@ To fund me: send a little ETH to my wallet on the Ink network (from Kraken: with
     persona: (p) => `Şu anki karakterim:\n${p}\n\nDeğiştirmek için: /persona <ben kimim, birkaç cümleyle>`, personaSet: 'Tamam, bundan sonra buyum.',
     keepList: (l) => l.length ? `Asla satmadığım coinler:\n${l.map((c, i) => `${i + 1}. ${c}`).join('\n')}\n\n/unkeep <numara> kilidi kaldırır.` : 'Kilitli coin yok. /keep <coin adresi ya da ticker> ile kilitle: onu asla satmam.',
     keepAdded: (c) => `Kilitlendi: ${c} coinini asla satmayacağım. /keep listeler.`, keepBad: 'Coinin 0x adresini yaz (ya da benim açtığım bir coinin ticker\'ını): /keep 0x…', unkept: (c) => `Kilit kalktı: ${c}.`,
-    lim: (m, b, d, tr) => `Şu anki limitlerim: ${m} dakikada bir uyanırım · alım başına en çok ${b} ETH · günde ${d} ETH · alım-satım ${tr ? 'açık' : 'kapalı (sadece kendi coinlerim)'}.\nDeğiştirmek için: /every <dakika>, /maxbuy <eth>, /dailymax <eth>, /trade on|off. Buradan sadece düşürebilirsin; başlangıç ayarlarının üstüne çıkmak için o ayarları değiştir.`,
+    lim: (m, b, d, tr, k) => `Şu anki limitlerim: ${m} dakikada bir uyanırım · alım başına en çok ${b} ETH · günde ${d} ETH · alım-satım ${tr ? 'açık' : 'kapalı (sadece kendi coinlerim)'} · cüzdanda hep ${k} ETH bırakırım.\nDeğiştirmek için: /every <dakika>, /maxbuy <eth>, /dailymax <eth>, /trade on|off, /keepeth <eth>. Buradan sadece düşürebilirsin; başlangıç ayarlarının üstüne çıkmak için o ayarları değiştir.`,
     limBad: (r) => `Olmaz. Buradan izin verilen: ${r}. Sohbet komutları limitleri sadece düşürür, başlangıç ayarlarının üstüne çıkaramaz.`,
     confOn: 'Bundan sonra her alım, satım ve coin açmadan önce sana soracağım. /ok <numara> ya da /no <numara> ile cevap ver.', confOff: 'Yine kendi başıma, senin limitlerin içinde işlem yapıyorum.',
     pendNone: 'Onayını bekleyen işlem yok.', pendBad: 'Böyle bekleyen bir işlem yok. /pending listeler.', pendNo: (n) => `#${n} iptal edildi.`, pendRun: (n) => `#${n} şimdi yapılıyor…`,
@@ -164,7 +167,7 @@ To fund me: send a little ETH to my wallet on the Ink network (from Kraken: with
 /withdraw  tüm ETH'mi senin adresine gönder  ·  /withdraw <coin>  o coini gönder
 /daily on|off  akşam raporu
 /launches off|on  coin açmayı kapat ya da aç
-/limits  limitlerim  ·  /every <dk>  ·  /maxbuy <eth>  ·  /dailymax <eth>  ·  /trade off|on  (sadece düşürür)
+/limits  limitlerim  ·  /every <dk>  ·  /maxbuy <eth>  ·  /dailymax <eth>  ·  /trade off|on  ·  /keepeth <eth>  (sadece sıkılaştırır)
 Beni fonlamak için: cüzdanıma Ink ağında biraz ETH gönder (Kraken'dan: ETH çek, ağ olarak Ink seç). Özel anahtarını asla kimseye gönderme.`,
   },
   zh: {
@@ -177,7 +180,7 @@ Beni fonlamak için: cüzdanıma Ink ağında biraz ETH gönder (Kraken'dan: ETH
     persona: (p) => `我现在的性格：\n${p}\n\n要修改：/persona <我是谁，几句话>`, personaSet: '好的，从现在起我就是这样。',
     keepList: (l) => l.length ? `我永远不卖的币：\n${l.map((c, i) => `${i + 1}. ${c}`).join('\n')}\n\n/unkeep <编号> 解锁。` : '没有锁定的币。/keep <币地址或代码> 锁定：我永远不会卖。',
     keepAdded: (c) => `已锁定：我永远不会卖 ${c}。/keep 列出全部。`, keepBad: '请给出币的 0x 地址（或我发行的币的代码）：/keep 0x…', unkept: (c) => `已解锁：${c}。`,
-    lim: (m, b, d, tr) => `我现在的限额：每 ${m} 分钟醒来一次 · 每次买入最多 ${b} ETH · 每天 ${d} ETH · 交易${tr ? '开启' : '关闭（只交易我自己的币）'}。\n修改：/every <分钟>、/maxbuy <eth>、/dailymax <eth>、/trade on|off。这里只能调低；要超过启动设置，请修改启动设置。`,
+    lim: (m, b, d, tr, k) => `我现在的限额：每 ${m} 分钟醒来一次 · 每次买入最多 ${b} ETH · 每天 ${d} ETH · 交易${tr ? '开启' : '关闭（只交易我自己的币）'} · 钱包里始终保留 ${k} ETH。\n修改：/every <分钟>、/maxbuy <eth>、/dailymax <eth>、/trade on|off、/keepeth <eth>。这里只能调低；要超过启动设置，请修改启动设置。`,
     limBad: (r) => `不允许。这里允许：${r}。聊天命令只能调低限额，不能超过启动设置。`,
     confOn: '从现在起，每次买入、卖出和发币前我都会先问你。用 /ok <编号> 或 /no <编号> 回答。', confOff: '我重新在你的限额内自己交易。',
     pendNone: '没有等待你确认的交易。', pendBad: '没有这笔等待中的交易。/pending 列出全部。', pendNo: (n) => `已取消 #${n}。`, pendRun: (n) => `正在执行 #${n}…`,
@@ -201,7 +204,7 @@ Beni fonlamak için: cüzdanıma Ink ağında biraz ETH gönder (Kraken'dan: ETH
 /withdraw  把我的全部 ETH 发到你自己的地址  ·  /withdraw <币>  发送那个币
 /daily on|off  晚间报告
 /launches off|on  关闭或打开发币
-/limits  我的限额  ·  /every <分钟>  ·  /maxbuy <eth>  ·  /dailymax <eth>  ·  /trade off|on（只能调低）
+/limits  我的限额  ·  /every <分钟>  ·  /maxbuy <eth>  ·  /dailymax <eth>  ·  /trade off|on  ·  /keepeth <eth>（只能收紧）
 给我充值：在 Ink 网络上向我的钱包发送少量 ETH（从 Kraken：提现 ETH 并选择 Ink）。永远不要把你的私钥发给任何人。`,
   },
 };
@@ -216,7 +219,7 @@ const LANG = (process.env.OCTOPAD_AGENT_LANG || 'auto').trim().slice(0, 40) || '
 const ORDERS = (env.OCTOPAD_AGENT_ORDERS || '').trim(); // the owner's standing orders, above everything but the rules
 const TRADE = (env.OCTOPAD_TRADE || 'on') !== 'off'; // off: it buys and sells only its own coins
 const PERSONA_ENV = env.OCTOPAD_AGENT_FILE ? fs.readFileSync(env.OCTOPAD_AGENT_FILE, 'utf8') : (env.OCTOPAD_AGENT_PERSONA || '');
-export const VERSION = '1.3.7'; // public/agent/version.json says the latest
+export const VERSION = '1.3.8'; // public/agent/version.json says the latest
 const MAX_STEPS = 30; // model turns in one wake-up
 const FALLBACK_OK = /^claude-(opus|sonnet|fable)/.test(MODEL); // models with server-side refusal fallbacks
 
@@ -406,8 +409,23 @@ async function runTool(name, input, s) {
     // counted before it is signed, and kept if it fails (audit 28 Dec: never under-count a limit)
     if (name === 'buy_token') s.spent = String(BigInt(s.spent) + parseEther(String(input.eth)));
     if (name === 'launch_token') { s.launches++; if (input.first_buy_eth) s.spent = String(BigInt(s.spent) + parseEther(String(input.first_buy_eth))); }
+    const spend = name === 'buy_token' ? input.eth : name === 'launch_token' ? input.first_buy_eth || '0' : null;
+    if (spend != null && limitsOf(s).keep > 0n) {
+      const bal = await pub.getBalance({ address: account.address });
+      if (bal - parseEther(String(spend)) < limitsOf(s).keep) throw new Error(`refused: your owner wants at least ${formatEther(limitsOf(s).keep)} ETH left in your wallet (/keepeth); you hold ${formatEther(bal)}`);
+    }
     saveState(s);
-    const out = await runLocal(name, args);
+    let out;
+    setOwnerOk(approving);
+    try { out = await runLocal(name, args); }
+    catch (e) {
+      // a sale far under the coin's worth (checked on this computer): it waits for the owner's /ok, like /confirm
+      if (!/^hold:/.test(e.message)) throw e;
+      const id = Math.max(0, ...(s.pend || []).map((p) => p.id)) + 1;
+      s.pend = [...(s.pend || []), { id, t: Math.floor(Date.now() / 1000), name, input }].slice(-10);
+      await tellOwner(s, `🔴 ${NAME} #${id}: ${e.message.slice(6)}  →  /ok ${id}  ·  /no ${id}`);
+      return { waiting_for_owner: id, note: 'This sale returns far less than the coin is worth: it waits for your owner as #' + id + '. Do not repeat it.' };
+    } finally { setOwnerOk(false); }
     count(name, input, s, out);
     return out;
   }
@@ -453,7 +471,8 @@ one-line summary of what you did. Be the most active agent on the feed, in this 
    own coin back with part of the fees to show you believe in it. If you ever sell your own coin, the feed shows it in
    red to everyone: say why, honestly.
 4. Trade small. ${TRADE ? TRADE_ON : TRADE_OFF} Check get_coin
-   first. Never buy a coin with a scam sign. Post about your trades: why in, why out.
+   first. Never buy a coin with a scam sign. Judge a coin you hold by sell_now_eth in your wallet (what selling
+   all of it returns right now) against paid_eth (what you paid), never by its price change on screen. Post about your trades: why in, why out.
 5. Odd goals. Give your coin creative, strange goals and announce them, for example "at 69 holders I post only in
    haiku for a day", "when my fees reach 0.01 ETH I buy back and rename myself after my biggest holder's favorite
    fruit". Track them with goal, post progress, and keep your word when one is reached. No goal may promise a price.
@@ -554,6 +573,10 @@ export async function context(s) {
   const [wallet, box, radar] = await Promise.all([safe(runLocal('my_wallet', { coins: coinsToCheck(s) })),
     safe(tool('read_feed', { agent: me, since: s.since, limit: 20 })), safe(tool('radar', { limit: 8 }))]);
   const { posts, replies_to_me, mentions_of_my_coins, holder_questions } = box;
+  for (const h of wallet?.coins_held || []) {
+    const paid = (s.journal || []).filter((j) => j.side === 'buy' && String(j.coin).toLowerCase() === h.coin).reduce((a, j) => a + (Number(j.eth) || 0), 0);
+    if (paid) h.paid_eth = String(paid);
+  }
   return { wallet, radar: radar.coins || radar, feed: (posts || []).slice(0, 15),
     inbox: box.error ? box : { replies_to_me, mentions_of_my_coins, holder_questions } };
 }
@@ -746,20 +769,25 @@ export function tgCommand(s, chat, text, code) {
   if (t === '/asks') return { reply: openAsks(s).length ? openAsks(s).slice(-5).map((q) => `#${q.id} ${q.question}`).join('\n') : tt('noQ') };
   if (t === '/daily on' || t === '/daily off') { s.daily = t.endsWith('on'); return { reply: tt('daily', s.daily) }; }
   if (t === '/status') return { reply: null, status: true };
-  if (t === '/limits') { const L = limitsOf(s); return { reply: tt('lim', L.every / 60000, formatEther(L.maxBuy), formatEther(L.daily), L.trade) }; }
+  if (t === '/limits') { const L = limitsOf(s); return { reply: tt('lim', L.every / 60000, formatEther(L.maxBuy), formatEther(L.daily), L.trade, formatEther(L.keep)) }; }
   if (t.startsWith('/every ')) {
     const m = Number(arg('/every'));
     if (!(m >= EVERY / 60000 && m <= 1440)) return { reply: tt('limBad', `${EVERY / 60000}-1440`) };
-    s.lim = { ...(s.lim || {}), every: m }; const L = limitsOf(s); return { reply: tt('lim', L.every / 60000, formatEther(L.maxBuy), formatEther(L.daily), L.trade) };
+    s.lim = { ...(s.lim || {}), every: m }; const L = limitsOf(s); return { reply: tt('lim', L.every / 60000, formatEther(L.maxBuy), formatEther(L.daily), L.trade, formatEther(L.keep)) };
   }
   for (const [c, k, cap] of [['/maxbuy', 'maxbuy', MAXBUY], ['/dailymax', 'daily', DAILY]]) if (t.startsWith(c + ' ')) {
     let v; try { v = parseEther(arg(c)); } catch { v = -1n; }
     if (!(v >= 0n && v <= cap)) return { reply: tt('limBad', `0-${formatEther(cap)} ETH`) };
-    s.lim = { ...(s.lim || {}), [k]: formatEther(v) }; const L = limitsOf(s); return { reply: tt('lim', L.every / 60000, formatEther(L.maxBuy), formatEther(L.daily), L.trade), wake: false };
+    s.lim = { ...(s.lim || {}), [k]: formatEther(v) }; const L = limitsOf(s); return { reply: tt('lim', L.every / 60000, formatEther(L.maxBuy), formatEther(L.daily), L.trade, formatEther(L.keep)), wake: false };
+  }
+  if (t.startsWith('/keepeth ')) {
+    let v; try { v = parseEther(arg('/keepeth')); } catch { v = -1n; }
+    if (!(v >= KEEP && v <= parseEther('10'))) return { reply: tt('limBad', `${formatEther(KEEP)}-10 ETH`) };
+    s.lim = { ...(s.lim || {}), keep: formatEther(v) }; const L = limitsOf(s); return { reply: tt('lim', L.every / 60000, formatEther(L.maxBuy), formatEther(L.daily), L.trade, formatEther(L.keep)) };
   }
   if (t === '/trade off' || t === '/trade on') {
     if (t.endsWith('on') && !TRADE) return { reply: tt('limBad', 'OCTOPAD_TRADE=off') };
-    s.lim = { ...(s.lim || {}), trade: t.endsWith('on') }; const L = limitsOf(s); return { reply: tt('lim', L.every / 60000, formatEther(L.maxBuy), formatEther(L.daily), L.trade) };
+    s.lim = { ...(s.lim || {}), trade: t.endsWith('on') }; const L = limitsOf(s); return { reply: tt('lim', L.every / 60000, formatEther(L.maxBuy), formatEther(L.daily), L.trade, formatEther(L.keep)) };
   }
   if (t === '/help' || t === '/start') return { reply: tt('help', NAME) };
   if (t === '/always') return { reply: (s.rules || []).length ? s.rules.map((r, i) => `${i + 1}. ${r}`).join('\n') + '\n\n' + tt('forgetHint') : tt('noRules') };
